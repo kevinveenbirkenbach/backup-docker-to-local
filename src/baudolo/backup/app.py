@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from contextlib import ExitStack
 from datetime import datetime
 from pathlib import Path
@@ -18,6 +19,7 @@ from .dumps import VolumeOutcome, backup_dumps_for_volume, load_databases_df
 from .layout import (
     create_version_directory,
     create_volume_directory,
+    discard_volume_directory,
     get_machine_id,
     stamp_directory,
     write_manifest,
@@ -44,6 +46,7 @@ def main() -> int:
     print("💾 Start volume backups...", flush=True)
 
     outcomes: dict[str, VolumeOutcome] = {}
+    failed: list[str] = []
 
     with ExitStack() as stack:
         resolve_source = None
@@ -75,12 +78,23 @@ def main() -> int:
 
             outcome = VolumeOutcome(database=False, dumped=False)
             if not args.only_files:
-                outcome = backup_dumps_for_volume(
-                    containers=containers,
-                    vol_dir=vol_dir,
-                    databases_df=databases_df,
-                    database_containers=args.database_containers,
-                )
+                try:
+                    outcome = backup_dumps_for_volume(
+                        containers=containers,
+                        vol_dir=vol_dir,
+                        databases_df=databases_df,
+                        database_containers=args.database_containers,
+                    )
+                except BackupError as error:
+                    discard_volume_directory(vol_dir)
+                    failed.append(volume_name)
+                    print(
+                        f"ERROR: backup of volume '{volume_name}' failed; it is "
+                        f"left out of this generation.\n{error}",
+                        file=sys.stderr,
+                        flush=True,
+                    )
+                    continue
             outcomes[volume_name] = outcome
 
             if args.only_sql and outcome.database:
@@ -151,4 +165,12 @@ def main() -> int:
     print("Handling Docker Compose services...", flush=True)
     handle_docker_compose_services(args.compose_dir, args.hard_restart_projects)
 
+    if failed:
+        print(
+            f"ERROR: {len(failed)} volume(s) failed and are missing from "
+            f"{version_dir}: {', '.join(failed)}",
+            file=sys.stderr,
+            flush=True,
+        )
+        return 1
     return 0
