@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import pathlib
+import shutil
 
 from dirval import create_stamp_file
 
@@ -31,7 +32,7 @@ def create_version_directory(versions_dir: str, backup_time: str) -> str:
         raise BackupError(
             f"generation {backup_time} already exists at {version_dir}; "
             "another run claimed this second - refusing to write into it, "
-            "since rsync --delete would overwrite that generation"
+            "since the mirroring copy would replace the files of that generation"
         ) from None
     return version_dir
 
@@ -40,6 +41,17 @@ def create_volume_directory(version_dir: str, volume_name: str) -> str:
     path = pathlib.Path(version_dir) / volume_name
     path.mkdir(parents=True, exist_ok=True)
     return str(path)
+
+
+def discard_volume_directory(volume_dir: str) -> None:
+    """A volume whose backup failed must not sit inside the stamped generation,
+    where the stamp would vouch for a partial dump, and where a later run's
+    ``--link-dest`` would pick it up as the last good copy.
+
+    Args:
+        volume_dir: the directory ``create_volume_directory`` returned.
+    """
+    shutil.rmtree(volume_dir)
 
 
 def write_manifest(version_dir: str, volumes: dict[str, dict[str, bool]]) -> str:

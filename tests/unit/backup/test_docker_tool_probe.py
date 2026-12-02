@@ -1,3 +1,6 @@
+import contextlib
+import io
+import sys
 import unittest
 from unittest.mock import patch
 
@@ -18,11 +21,24 @@ class TestHasTool(unittest.TestCase):
         with patch.object(docker_mod, "execute_shell_command", return_value=[]):
             self.assertTrue(docker_mod.has_tool("c1", "pg_dumpall"))
 
-    def test_a_tool_that_exits_non_zero_is_absent(self) -> None:
-        with patch.object(
-            docker_mod, "execute_shell_command", side_effect=BackupError("127")
+    def test_a_tool_missing_from_the_image_is_absent(self) -> None:
+        not_found = BackupError(
+            'exec: "mysqldump": executable file not found in $PATH', 127
+        )
+        with patch.object(docker_mod, "execute_shell_command", side_effect=not_found):
+            self.assertFalse(docker_mod.has_tool("c1", "mysqldump"))
+
+    def test_a_failed_exec_is_not_read_as_a_missing_tool(self) -> None:
+        """containerd timed out on the io pipes of a mariadb that ships the tool."""
+        transient = BackupError(
+            "DeadlineExceeded: failed to start io pipe copy: unable to copy pipes",
+            126,
+        )
+        with (
+            patch.object(docker_mod, "execute_shell_command", side_effect=transient),
+            self.assertRaises(BackupError),
         ):
-            self.assertFalse(docker_mod.has_tool("c1", "mariadb-dump"))
+            docker_mod.has_tool("c1", "mariadb-dump")
 
     def test_the_probe_needs_no_shell_in_the_image(self) -> None:
         """A distroless database ships no shell; `sh -c` would deny every tool."""
@@ -38,6 +54,24 @@ class TestHasTool(unittest.TestCase):
         self.assertEqual(
             captured, [["docker", "exec", "c1", "pg_dumpall", "--version"]]
         )
+
+
+class TestProbeExitCode(unittest.TestCase):
+    def _probe_exiting(self, code: int) -> bool:
+        argv = [sys.executable, "-c", f"import sys; sys.exit({code})"]
+        with (
+            patch.object(docker_mod, "docker_exec_argv", return_value=argv),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            return docker_mod.has_tool("c1", "mariadb-dump")
+
+    def test_exit_127_of_the_real_command_reads_as_absent(self) -> None:
+        self.assertFalse(self._probe_exiting(127))
+
+    def test_any_other_exit_of_the_real_command_raises(self) -> None:
+        with self.assertRaises(BackupError) as caught:
+            self._probe_exiting(126)
+        self.assertEqual(caught.exception.returncode, 126)
 
 
 if __name__ == "__main__":
