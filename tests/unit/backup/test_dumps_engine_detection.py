@@ -4,6 +4,7 @@ from unittest.mock import patch
 import pandas as pd
 
 from baudolo.backup import dumps as dumps_mod
+from baudolo.backup.shell import BackupError
 
 
 def _df(rows):
@@ -72,6 +73,29 @@ class TestProbeCache(unittest.TestCase):
             second = dumps_mod.container_engine("replica-2")
         self.assertEqual(first, second)
         self.assertEqual(len(probe.calls), 1)
+
+    def test_a_failed_probe_caches_nothing_for_the_image(self):
+        probe = _Probe(["mariadb-dump"])
+        dumps_mod._ENGINE_BY_IMAGE.clear()
+
+        def _timed_out(container, tool):
+            raise BackupError("DeadlineExceeded", 126)
+
+        with (
+            patch.object(dumps_mod, "has_tool", _timed_out),
+            patch.object(dumps_mod, "image_id", probe.image_id),
+            self.assertRaises(BackupError),
+        ):
+            dumps_mod.container_engine("c1")
+        self.assertEqual(dumps_mod._ENGINE_BY_IMAGE, {})
+
+        with (
+            patch.object(dumps_mod, "has_tool", probe.has_tool),
+            patch.object(dumps_mod, "image_id", probe.image_id),
+        ):
+            self.assertEqual(
+                dumps_mod.container_engine("c1"), ("mariadb", "mariadb-dump")
+            )
 
     def test_a_second_image_is_probed_separately(self):
         probe = _Probe(["pg_dumpall"], image={"pg": "sha256:aaa", "app": "sha256:bbb"})

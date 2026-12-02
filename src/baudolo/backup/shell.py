@@ -25,7 +25,17 @@ SYNC_BYTES = 1 << 16
 
 
 class BackupError(Exception):
-    """Generic exception for backup errors."""
+    """Generic exception for backup errors.
+
+    Args:
+        message: what failed.
+        returncode: the exit code of the command that failed, None when the
+            error did not come from a command's exit.
+    """
+
+    def __init__(self, message: str, returncode: int | None = None) -> None:
+        super().__init__(message)
+        self.returncode = returncode
 
 
 def _child_env(env: Mapping[str, str] | None) -> dict[str, str] | None:
@@ -36,7 +46,8 @@ def _fail(command: Sequence[str], returncode: int, out: bytes, err: bytes) -> No
     raise BackupError(
         f"Error in command: {' '.join(command)}\n"
         f"Output: {out}\nError: {err}\n"
-        f"Exit code: {returncode}"
+        f"Exit code: {returncode}",
+        returncode,
     )
 
 

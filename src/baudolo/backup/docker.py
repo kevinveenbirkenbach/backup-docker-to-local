@@ -7,6 +7,8 @@ from .shell import BackupError, execute_shell_command
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
+EXEC_NOT_FOUND = 127
+
 
 def docker_exec_argv(
     container: str,
@@ -59,11 +61,23 @@ def has_tool(container: str, tool: str) -> bool:
     Executes the binary rather than asking a shell for it: a distroless image
     has no shell, and `sh -c 'command -v'` would answer "absent" for every
     tool it ships.
+
+    Returns:
+        False only on exit code 127, which dockerd sets when the runtime
+        reports the executable missing from the image.
+
+    Raises:
+        BackupError: the probe failed for any reason but a missing executable,
+            e.g. a containerd io-pipe timeout. Reading that as "absent" would
+            cache the image as no database and copy its files live instead of
+            dumping them.
     """
     try:
         execute_shell_command(docker_exec_argv(container, [tool, "--version"]))
-    except BackupError:
-        return False
+    except BackupError as error:
+        if error.returncode == EXEC_NOT_FOUND:
+            return False
+        raise
     return True
 
 
