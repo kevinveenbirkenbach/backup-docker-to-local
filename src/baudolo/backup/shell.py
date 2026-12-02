@@ -31,11 +31,16 @@ class BackupError(Exception):
         message: what failed.
         returncode: the exit code of the command that failed, None when the
             error did not come from a command's exit.
+        stderr: what the failed command wrote to stderr, empty when it wrote
+            nothing or the error did not come from a command.
     """
 
-    def __init__(self, message: str, returncode: int | None = None) -> None:
+    def __init__(
+        self, message: str, returncode: int | None = None, stderr: bytes = b""
+    ) -> None:
         super().__init__(message)
         self.returncode = returncode
+        self.stderr = stderr
 
 
 def _child_env(env: Mapping[str, str] | None) -> dict[str, str] | None:
@@ -48,6 +53,7 @@ def _fail(command: Sequence[str], returncode: int, out: bytes, err: bytes) -> No
         f"Output: {out}\nError: {err}\n"
         f"Exit code: {returncode}",
         returncode,
+        err,
     )
 
 

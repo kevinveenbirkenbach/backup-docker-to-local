@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from typing import TYPE_CHECKING
 
 from .shell import BackupError, execute_shell_command
@@ -8,6 +9,8 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
 
 EXEC_NOT_FOUND = 127
+EXEC_START_FAILED = 126
+MISSING_EXECUTABLE = re.compile(rb"executable file\b.*\bnot found")
 
 
 def docker_exec_argv(
@@ -63,8 +66,12 @@ def has_tool(container: str, tool: str) -> bool:
     tool it ships.
 
     Returns:
-        False only on exit code 127, which dockerd sets when the runtime
-        reports the executable missing from the image.
+        False only when the executable is missing from the image: exit code
+        127, or 126 with the runtime's "executable file ... not found" on
+        stderr. dockerd overwrites every failed exec start with 126
+        (moby/moby#45795), so on daemons whose CLI does not map the missing
+        executable to 127 the exit code alone cannot tell it from a
+        transient failure.
 
     Raises:
         BackupError: the probe failed for any reason but a missing executable,
@@ -76,6 +83,10 @@ def has_tool(container: str, tool: str) -> bool:
         execute_shell_command(docker_exec_argv(container, [tool, "--version"]))
     except BackupError as error:
         if error.returncode == EXEC_NOT_FOUND:
+            return False
+        if error.returncode == EXEC_START_FAILED and MISSING_EXECUTABLE.search(
+            error.stderr
+        ):
             return False
         raise
     return True

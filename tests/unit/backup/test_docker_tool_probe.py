@@ -7,6 +7,14 @@ from unittest.mock import patch
 from baudolo.backup import docker as docker_mod
 from baudolo.backup.shell import BackupError
 
+RUNC_NOT_FOUND = (
+    b"OCI runtime exec failed: exec failed: unable to start container process: "
+    b'exec: "pg_dumpall": executable file not found in $PATH'
+)
+CRUN_NOT_FOUND = (
+    b"crun: executable file `pg_dumpall` not found in $PATH: No such file or directory"
+)
+
 
 class TestImageId(unittest.TestCase):
     def test_the_id_is_returned_without_surrounding_whitespace(self) -> None:
@@ -28,12 +36,21 @@ class TestHasTool(unittest.TestCase):
         with patch.object(docker_mod, "execute_shell_command", side_effect=not_found):
             self.assertFalse(docker_mod.has_tool("c1", "mysqldump"))
 
+    def test_a_missing_tool_reported_as_126_is_absent(self) -> None:
+        for runtime_message in (RUNC_NOT_FOUND, CRUN_NOT_FOUND):
+            with self.subTest(runtime_message=runtime_message):
+                not_found = BackupError("exec failed", 126, runtime_message)
+                with patch.object(
+                    docker_mod, "execute_shell_command", side_effect=not_found
+                ):
+                    self.assertFalse(docker_mod.has_tool("c1", "pg_dumpall"))
+
     def test_a_failed_exec_is_not_read_as_a_missing_tool(self) -> None:
         """containerd timed out on the io pipes of a mariadb that ships the tool."""
-        transient = BackupError(
-            "DeadlineExceeded: failed to start io pipe copy: unable to copy pipes",
-            126,
+        pipe_timeout = (
+            b"DeadlineExceeded: failed to start io pipe copy: unable to copy pipes"
         )
+        transient = BackupError(pipe_timeout.decode(), 126, pipe_timeout)
         with (
             patch.object(docker_mod, "execute_shell_command", side_effect=transient),
             self.assertRaises(BackupError),
@@ -57,8 +74,12 @@ class TestHasTool(unittest.TestCase):
 
 
 class TestProbeExitCode(unittest.TestCase):
-    def _probe_exiting(self, code: int) -> bool:
-        argv = [sys.executable, "-c", f"import sys; sys.exit({code})"]
+    def _probe_exiting(self, code: int, stderr: str = "") -> bool:
+        argv = [
+            sys.executable,
+            "-c",
+            f"import sys; sys.stderr.write({stderr!r}); sys.exit({code})",
+        ]
         with (
             patch.object(docker_mod, "docker_exec_argv", return_value=argv),
             contextlib.redirect_stdout(io.StringIO()),
@@ -72,6 +93,15 @@ class TestProbeExitCode(unittest.TestCase):
         with self.assertRaises(BackupError) as caught:
             self._probe_exiting(126)
         self.assertEqual(caught.exception.returncode, 126)
+
+    def test_exit_126_with_the_runtime_not_found_message_reads_as_absent(
+        self,
+    ) -> None:
+        self.assertFalse(
+            self._probe_exiting(
+                126, 'exec: "mariadb-dump": executable file not found in $PATH'
+            )
+        )
 
 
 if __name__ == "__main__":
