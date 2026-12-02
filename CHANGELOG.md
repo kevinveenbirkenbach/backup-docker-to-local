@@ -1,5 +1,18 @@
 # Changelog
 
+## [8.0.1] - 2026-12-02
+
+Changed:
+
+- Backup: a volume whose dump fails is left out of the generation
+- Backup: the run goes on after a failed volume and exits 1 at the end
+
+Fixed:
+
+- Backup: only a missing executable counts as an absent dump tool
+- Backup: a transient probe failure no longer turns a database into a file copy
+- Backup: exit 126 with the runtime's not-found message reads as an absent tool
+
 ## [8.0.0] - 2026-11-05
 
 Breaking:
