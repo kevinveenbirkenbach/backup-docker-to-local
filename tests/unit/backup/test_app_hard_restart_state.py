@@ -1,4 +1,4 @@
-"""A hard restart brings back only the compose projects that ran before the backup."""
+"""A hard restart spares the compose projects torn down before the backup."""
 
 from __future__ import annotations
 
@@ -18,8 +18,19 @@ from .compose_fixture import setup_compose_dir
 ARGV = [*BASE_ARGV, "--hard-restart-projects", "mailu", "stalwart"]
 
 
-class TestRunningComposeProjects(unittest.TestCase):
-    def test_only_projects_with_a_running_container_are_picked(self) -> None:
+def probe(td: str, names: list[str], **run_patch) -> tuple[list[str], str]:
+    out = io.StringIO()
+    with (
+        mock.patch.object(compose.shutil, "which", return_value="/usr/bin/compose"),
+        mock.patch.object(compose.subprocess, "run", **run_patch),
+        redirect_stdout(out),
+    ):
+        kept = compose.compose_projects_with_containers(td, names)
+    return kept, out.getvalue()
+
+
+class TestComposeProjectsWithContainers(unittest.TestCase):
+    def test_a_torn_down_project_is_left_out(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             parent = Path(td)
             mailu = setup_compose_dir(parent, "mailu")
@@ -32,47 +43,44 @@ class TestRunningComposeProjects(unittest.TestCase):
                 commands.append(cmd)
                 return mock.Mock(returncode=0, stdout=listed[cmd[2]], stderr="")
 
-            with (
-                mock.patch.object(
-                    compose.shutil, "which", return_value="/usr/bin/compose"
-                ),
-                mock.patch.object(compose.subprocess, "run", fake_run),
-            ):
-                running = compose.running_compose_projects(
-                    td, ["mailu", "stalwart", "ghost"]
-                )
+            kept, out = probe(td, ["mailu", "stalwart", "ghost"], new=fake_run)
 
-        self.assertEqual(running, ["mailu"])
+        self.assertEqual(kept, ["mailu"])
         self.assertEqual(
-            [cmd[4:] for cmd in commands],
-            [["ps", "--quiet", "--status", "running"]] * 2,
+            [cmd[4:] for cmd in commands], [["ps", "--all", "--quiet"]] * 2
         )
+        self.assertIn("stalwart: compose holds no container of it", out)
+        self.assertNotIn("mailu:", out)
+        self.assertNotIn("ghost", out)
 
     def test_a_project_compose_cannot_read_is_restarted_as_before(self) -> None:
+        failed = mock.Mock(returncode=15, stdout="", stderr="invalid compose file")
         with tempfile.TemporaryDirectory() as td:
             setup_compose_dir(Path(td), "mailu")
-            failed = mock.Mock(returncode=15, stdout="", stderr="invalid compose file")
-            out = io.StringIO()
-            with (
-                mock.patch.object(
-                    compose.shutil, "which", return_value="/usr/bin/compose"
-                ),
-                mock.patch.object(compose.subprocess, "run", return_value=failed),
-                redirect_stdout(out),
-            ):
-                running = compose.running_compose_projects(td, ["mailu"])
+            kept, out = probe(td, ["mailu"], return_value=failed)
 
-        self.assertEqual(running, ["mailu"])
-        self.assertIn("mailu: compose ps exited 15", out.getvalue())
-        self.assertIn("invalid compose file", out.getvalue())
+        self.assertEqual(kept, ["mailu"])
+        self.assertIn("compose ps exited 15", out)
+        self.assertIn("invalid compose file", out)
+        self.assertIn("mailu: compose cannot tell its state", out)
+
+    def test_a_compose_that_does_not_start_is_restarted_as_before(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            setup_compose_dir(Path(td), "mailu")
+            kept, out = probe(td, ["mailu"], side_effect=OSError("exec format error"))
+
+        self.assertEqual(kept, ["mailu"])
+        self.assertIn("compose ps did not start", out)
+        self.assertIn("exec format error", out)
+        self.assertIn("mailu: compose cannot tell its state", out)
 
 
-def drive(running: list[str]) -> tuple[list[tuple], str]:
+def drive(kept: list[str]) -> list[tuple]:
     events: list[tuple] = []
 
-    def record_running(parent, names):
-        events.append(("running", parent, list(names)))
-        return running
+    def record_probe(parent, names):
+        events.append(("probe", parent, list(names)))
+        return kept
 
     def record_status(containers, status):
         events.append((status, list(containers)))
@@ -80,7 +88,6 @@ def drive(running: list[str]) -> tuple[list[tuple], str]:
     def record_restart(parent, names):
         events.append(("restart", parent, list(names)))
 
-    out = io.StringIO()
     with (
         mock.patch("sys.argv", ARGV),
         mock.patch.object(app, "get_machine_id", return_value="machine"),
@@ -98,31 +105,29 @@ def drive(running: list[str]) -> tuple[list[tuple], str]:
         mock.patch.object(app, "requires_stop", return_value=True),
         mock.patch.object(app, "filter_stoppable", return_value=["mail"]),
         mock.patch.object(app, "change_containers_status", side_effect=record_status),
-        mock.patch.object(app, "running_compose_projects", side_effect=record_running),
+        mock.patch.object(
+            app, "compose_projects_with_containers", side_effect=record_probe
+        ),
         mock.patch.object(
             app, "handle_docker_compose_services", side_effect=record_restart
         ),
-        redirect_stdout(out),
+        redirect_stdout(io.StringIO()),
     ):
         app.main()
-    return events, out.getvalue()
+    return events
 
 
-class TestHardRestartKeepsTheFoundState(unittest.TestCase):
-    def test_a_stopped_project_is_not_brought_back(self) -> None:
-        events, _out = drive(["mailu"])
+class TestHardRestartSparesATornDownProject(unittest.TestCase):
+    def test_a_torn_down_project_is_not_brought_back(self) -> None:
+        events = drive(["mailu"])
+        self.assertEqual(events[0], ("probe", "/compose", ["mailu", "stalwart"]))
         self.assertEqual(events[-1], ("restart", "/compose", ["mailu"]))
 
     def test_the_state_is_read_before_any_container_stops(self) -> None:
-        events, _out = drive(["mailu"])
+        events = drive(["mailu"])
         self.assertEqual(
-            [event[0] for event in events], ["running", "stop", "start", "restart"]
+            [event[0] for event in events], ["probe", "stop", "start", "restart"]
         )
-
-    def test_the_stopped_project_is_named_in_the_log(self) -> None:
-        _events, out = drive(["mailu"])
-        self.assertIn("stalwart: no container of it runs", out)
-        self.assertNotIn("mailu: no container of it runs", out)
 
 
 if __name__ == "__main__":

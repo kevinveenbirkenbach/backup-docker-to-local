@@ -60,8 +60,38 @@ def _find_compose_file(project_dir: str) -> Path | None:
     return None
 
 
-def running_compose_projects(parent_directory: str, names: list[str]) -> list[str]:
-    """Pick the compose projects that run at least one container.
+def _compose_container_ids(dir_path: str) -> str | None:
+    """Ask compose for every container of a project, running or stopped.
+
+    Args:
+        dir_path: the compose project directory.
+
+    Returns:
+        The container IDs compose printed, or None when compose did not answer.
+    """
+    try:
+        result = subprocess.run(
+            _build_compose_cmd(dir_path, ["ps", "--all", "--quiet"]),
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+    except (OSError, RuntimeError) as error:
+        print(f"compose ps did not start in {dir_path}: {error}", flush=True)
+        return None
+    if result.returncode != 0:
+        print(
+            f"compose ps exited {result.returncode} in {dir_path}:\n{result.stderr}",
+            flush=True,
+        )
+        return None
+    return result.stdout
+
+
+def compose_projects_with_containers(
+    parent_directory: str, names: list[str]
+) -> list[str]:
+    """Pick the compose projects that still hold a container.
 
     Args:
         parent_directory: the directory holding one compose project dir per name.
@@ -69,26 +99,32 @@ def running_compose_projects(parent_directory: str, names: list[str]) -> list[st
 
     Returns:
         The names, in their given order, whose project dir holds a compose file
-        and runs a container, or whose state compose cannot tell; a hard
-        restart brings exactly these back.
+        and a container in any state, or whose state compose cannot tell; a
+        hard restart brings exactly these back. A project torn down with
+        `compose down` is left out.
     """
-    running = []
+    kept = []
     for name in names:
         dir_path = str(Path(parent_directory) / name)
         if _find_compose_file(dir_path) is None:
             continue
-        ps_cmd = _build_compose_cmd(dir_path, ["ps", "--quiet", "--status", "running"])
-        result = subprocess.run(ps_cmd, check=False, capture_output=True, text=True)
-        if result.returncode != 0:
+        ids = _compose_container_ids(dir_path)
+        if ids is None:
             print(
-                f"{name}: compose ps exited {result.returncode}, so the backup "
-                f"restarts it as if it ran.\n{result.stderr}",
+                f"{name}: compose cannot tell its state, so the backup restarts it "
+                "as before.",
                 flush=True,
             )
-            running.append(name)
-        elif result.stdout.strip():
-            running.append(name)
-    return running
+            kept.append(name)
+        elif ids.strip():
+            kept.append(name)
+        else:
+            print(
+                f"{name}: compose holds no container of it, so the backup leaves it "
+                "down instead of restarting it.",
+                flush=True,
+            )
+    return kept
 
 
 def hard_restart_docker_services(dir_path: str) -> None:

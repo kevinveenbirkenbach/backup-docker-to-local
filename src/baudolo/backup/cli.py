@@ -16,7 +16,7 @@ def parse_args() -> argparse.Namespace:
         "--hard-restart-projects",
         nargs="*",
         default=[],
-        help="Compose dir names that require 'docker-compose down && up -d' (default: none; pass e.g. 'mailu' under compose where the DB cannot be backed up hot); a project with no running container at the start of the backup stays stopped",
+        help="Compose dir names that require 'docker-compose down && up -d' (default: none; pass e.g. 'mailu' under compose where the DB cannot be backed up hot); a project torn down with 'compose down' before the backup stays down, a stopped one is restarted",
     )
 
     p.add_argument(

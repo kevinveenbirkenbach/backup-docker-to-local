@@ -8,7 +8,7 @@ from datetime import datetime
 from pathlib import Path
 
 from .cli import parse_args
-from .compose import handle_docker_compose_services, running_compose_projects
+from .compose import compose_projects_with_containers, handle_docker_compose_services
 from .docker import (
     change_containers_status,
     containers_using_volume,
@@ -43,14 +43,9 @@ def main() -> int:
 
     databases_df = None if args.only_files else load_databases_df(args.databases_csv)
 
-    restartable = running_compose_projects(args.compose_dir, args.hard_restart_projects)
-    for name in args.hard_restart_projects:
-        if name not in restartable:
-            print(
-                f"{name}: no container of it runs, so the backup leaves it stopped "
-                "instead of restarting it.",
-                flush=True,
-            )
+    restartable = compose_projects_with_containers(
+        args.compose_dir, args.hard_restart_projects
+    )
 
     print("💾 Start volume backups...", flush=True)
 
