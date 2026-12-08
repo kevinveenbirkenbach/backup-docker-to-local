@@ -106,9 +106,15 @@ def compose_projects_with_containers(
     kept = []
     for name in names:
         dir_path = str(Path(parent_directory) / name)
-        if _find_compose_file(dir_path) is None:
-            continue
-        ids = _compose_container_ids(dir_path)
+        try:
+            compose_file = _find_compose_file(dir_path)
+        except OSError as error:
+            print(f"cannot read {dir_path}: {error}", flush=True)
+            ids = None
+        else:
+            if compose_file is None:
+                continue
+            ids = _compose_container_ids(dir_path)
         if ids is None:
             print(
                 f"{name}: compose cannot tell its state, so the backup restarts it "
