@@ -18,10 +18,15 @@ from .compose_fixture import setup_compose_dir
 ARGV = [*BASE_ARGV, "--hard-restart-projects", "mailu", "stalwart"]
 
 
-def probe(td: str, names: list[str], **run_patch) -> tuple[list[str], str]:
+COMPOSE = "/usr/bin/compose"
+
+
+def probe(
+    td: str, names: list[str], which: str | None, **run_patch
+) -> tuple[list[str], str]:
     out = io.StringIO()
     with (
-        mock.patch.object(compose.shutil, "which", return_value="/usr/bin/compose"),
+        mock.patch.object(compose.shutil, "which", return_value=which),
         mock.patch.object(compose.subprocess, "run", **run_patch),
         redirect_stdout(out),
     ):
@@ -43,7 +48,7 @@ class TestComposeProjectsWithContainers(unittest.TestCase):
                 commands.append(cmd)
                 return mock.Mock(returncode=0, stdout=listed[cmd[2]], stderr="")
 
-            kept, out = probe(td, ["mailu", "stalwart", "ghost"], new=fake_run)
+            kept, out = probe(td, ["mailu", "stalwart", "ghost"], COMPOSE, new=fake_run)
 
         self.assertEqual(kept, ["mailu"])
         self.assertEqual(
@@ -57,7 +62,7 @@ class TestComposeProjectsWithContainers(unittest.TestCase):
         failed = mock.Mock(returncode=15, stdout="", stderr="invalid compose file")
         with tempfile.TemporaryDirectory() as td:
             setup_compose_dir(Path(td), "mailu")
-            kept, out = probe(td, ["mailu"], return_value=failed)
+            kept, out = probe(td, ["mailu"], COMPOSE, return_value=failed)
 
         self.assertEqual(kept, ["mailu"])
         self.assertIn("compose ps exited 15", out)
@@ -67,11 +72,39 @@ class TestComposeProjectsWithContainers(unittest.TestCase):
     def test_a_compose_that_does_not_start_is_restarted_as_before(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             setup_compose_dir(Path(td), "mailu")
-            kept, out = probe(td, ["mailu"], side_effect=OSError("exec format error"))
+            kept, out = probe(
+                td, ["mailu"], COMPOSE, side_effect=OSError("exec format error")
+            )
 
         self.assertEqual(kept, ["mailu"])
         self.assertIn("compose ps did not start", out)
         self.assertIn("exec format error", out)
+        self.assertIn("mailu: compose cannot tell its state", out)
+
+    def test_a_host_without_compose_restarts_the_project_as_before(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            setup_compose_dir(Path(td), "mailu")
+            run = mock.Mock()
+            kept, out = probe(td, ["mailu"], None, new=run)
+
+        self.assertEqual(kept, ["mailu"])
+        run.assert_not_called()
+        self.assertIn("Neither 'compose' nor 'docker' found in PATH", out)
+        self.assertIn("mailu: compose cannot tell its state", out)
+
+    def test_an_unreadable_project_dir_is_restarted_as_before(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            setup_compose_dir(Path(td), "mailu")
+            run = mock.Mock()
+            with mock.patch.object(
+                compose, "_find_compose_file", side_effect=PermissionError("denied")
+            ):
+                kept, out = probe(td, ["mailu"], COMPOSE, new=run)
+
+        self.assertEqual(kept, ["mailu"])
+        run.assert_not_called()
+        self.assertIn("cannot read", out)
+        self.assertIn("denied", out)
         self.assertIn("mailu: compose cannot tell its state", out)
 
 
