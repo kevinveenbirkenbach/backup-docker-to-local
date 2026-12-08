@@ -60,6 +60,37 @@ def _find_compose_file(project_dir: str) -> Path | None:
     return None
 
 
+def running_compose_projects(parent_directory: str, names: list[str]) -> list[str]:
+    """Pick the compose projects that run at least one container.
+
+    Args:
+        parent_directory: the directory holding one compose project dir per name.
+        names: the project dir names to check.
+
+    Returns:
+        The names, in their given order, whose project dir holds a compose file
+        and runs a container, or whose state compose cannot tell; a hard
+        restart brings exactly these back.
+    """
+    running = []
+    for name in names:
+        dir_path = str(Path(parent_directory) / name)
+        if _find_compose_file(dir_path) is None:
+            continue
+        ps_cmd = _build_compose_cmd(dir_path, ["ps", "--quiet", "--status", "running"])
+        result = subprocess.run(ps_cmd, check=False, capture_output=True, text=True)
+        if result.returncode != 0:
+            print(
+                f"{name}: compose ps exited {result.returncode}, so the backup "
+                f"restarts it as if it ran.\n{result.stderr}",
+                flush=True,
+            )
+            running.append(name)
+        elif result.stdout.strip():
+            running.append(name)
+    return running
+
+
 def hard_restart_docker_services(dir_path: str) -> None:
     print(f"Hard restart compose services in: {dir_path}", flush=True)
 
