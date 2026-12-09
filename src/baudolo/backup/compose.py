@@ -5,6 +5,8 @@ import shutil
 import subprocess
 from pathlib import Path
 
+RESTART_PENDING = ".baudolo-hard-restart-pending"
+
 
 def _build_compose_cmd(project_dir: str, passthrough: list[str]) -> list[str]:
     """
@@ -99,20 +101,31 @@ def compose_projects_with_containers(
 
     Returns:
         The names, in their given order, whose project dir holds a compose file
-        and a container in any state, or whose state compose cannot tell; a
-        hard restart brings exactly these back. A project torn down with
-        `compose down` is left out.
+        and a container in any state, a hard restart of an earlier run that did
+        not finish, or a state compose cannot tell; a hard restart brings
+        exactly these back. A project torn down with `compose down` is left
+        out.
     """
     kept = []
     for name in names:
         dir_path = str(Path(parent_directory) / name)
         try:
             compose_file = _find_compose_file(dir_path)
+            pending = (Path(dir_path) / RESTART_PENDING).exists()
         except OSError as error:
             print(f"cannot read {dir_path}: {error}", flush=True)
             ids = None
         else:
             if compose_file is None:
+                continue
+            if pending:
+                print(
+                    f"{name}: an earlier hard restart did not finish, so the backup "
+                    f"restarts it again. Delete {Path(dir_path) / RESTART_PENDING} "
+                    "to keep it down.",
+                    flush=True,
+                )
+                kept.append(name)
                 continue
             ids = _compose_container_ids(dir_path)
         if ids is None:
@@ -138,12 +151,21 @@ def hard_restart_docker_services(dir_path: str) -> None:
 
     down_cmd = _build_compose_cmd(dir_path, ["down"])
     up_cmd = _build_compose_cmd(dir_path, ["up", "-d"])
+    pending = Path(dir_path) / RESTART_PENDING
+    try:
+        pending.touch()
+    except OSError as error:
+        print(
+            f"cannot mark the hard restart of {dir_path} as pending: {error}",
+            flush=True,
+        )
 
     print(">>> " + " ".join(down_cmd), flush=True)
     subprocess.run(down_cmd, check=True)
 
     print(">>> " + " ".join(up_cmd), flush=True)
     subprocess.run(up_cmd, check=True)
+    pending.unlink(missing_ok=True)
 
 
 def handle_docker_compose_services(
