@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import subprocess
 import tempfile
 import unittest
 from contextlib import redirect_stdout
@@ -106,6 +107,71 @@ class TestComposeProjectsWithContainers(unittest.TestCase):
         self.assertIn("cannot read", out)
         self.assertIn("denied", out)
         self.assertIn("mailu: compose cannot tell its state", out)
+
+    def test_an_unfinished_hard_restart_is_retried(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            mailu = setup_compose_dir(Path(td), "mailu")
+            (mailu / compose.RESTART_PENDING).touch()
+            run = mock.Mock()
+            kept, out = probe(td, ["mailu"], COMPOSE, new=run)
+
+        self.assertEqual(kept, ["mailu"])
+        run.assert_not_called()
+        self.assertIn("mailu: an earlier hard restart did not finish", out)
+        self.assertIn(f"Delete {mailu / compose.RESTART_PENDING} to keep it down", out)
+
+
+def restart(
+    project: Path, up_error: Exception | None
+) -> tuple[list[tuple[str, bool]], str]:
+    seen: list[tuple[str, bool]] = []
+    marker = project / compose.RESTART_PENDING
+
+    def fake_run(cmd, check):
+        seen.append((cmd[4], marker.exists()))
+        if cmd[4] == "up" and up_error is not None:
+            raise up_error
+
+    out = io.StringIO()
+    with (
+        mock.patch.object(compose.shutil, "which", return_value=COMPOSE),
+        mock.patch.object(compose.subprocess, "run", new=fake_run),
+        redirect_stdout(out),
+    ):
+        compose.hard_restart_docker_services(str(project))
+    return seen, out.getvalue()
+
+
+class TestHardRestartMarksItsOwnRun(unittest.TestCase):
+    def test_the_mark_spans_down_and_up_and_goes_after_success(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            project = setup_compose_dir(Path(td), "mailu")
+            seen, _ = restart(project, None)
+            left = (project / compose.RESTART_PENDING).exists()
+
+        self.assertEqual(seen, [("down", True), ("up", True)])
+        self.assertFalse(left)
+
+    def test_a_failed_up_leaves_the_mark_for_the_next_run(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            project = setup_compose_dir(Path(td), "mailu")
+            with self.assertRaises(subprocess.CalledProcessError):
+                restart(project, subprocess.CalledProcessError(1, ["up", "-d"]))
+            kept, _ = probe(td, ["mailu"], COMPOSE, new=mock.Mock())
+
+        self.assertEqual(kept, ["mailu"])
+
+    def test_a_mark_that_cannot_be_written_does_not_stop_the_restart(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            project = setup_compose_dir(Path(td), "mailu")
+            with mock.patch.object(
+                compose.Path, "touch", side_effect=PermissionError("read-only")
+            ):
+                seen, out = restart(project, None)
+
+        self.assertEqual(seen, [("down", False), ("up", False)])
+        self.assertIn("cannot mark the hard restart", out)
+        self.assertIn("read-only", out)
 
 
 def drive(kept: list[str]) -> list[tuple]:
