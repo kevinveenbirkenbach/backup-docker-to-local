@@ -1,5 +1,21 @@
 # Changelog
 
+## [8.0.2] - 2026-12-10
+
+Changed:
+
+- Backup: a hard restart needs a project directory baudolo can write
+- Backup: a project that cannot be locked is skipped and the run exits 1
+
+Fixed:
+
+- Backup: *--hard-restart-projects* leaves a torn-down project down
+- Backup: the next run retries a hard restart that broke off
+
+Contributors:
+
+- [Evangelos Tsakoudis](https://evangelostsak.com): hard restart
+
 ## [8.0.1] - 2026-12-02
 
 Changed:
