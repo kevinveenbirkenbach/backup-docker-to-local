@@ -122,13 +122,15 @@ class TestComposeProjectsWithContainers(unittest.TestCase):
 
 
 def restart(
-    project: Path, up_error: Exception | None
+    project: Path, up_error: Exception | None, during_up=None
 ) -> tuple[list[tuple[str, bool]], str]:
     seen: list[tuple[str, bool]] = []
     marker = project / compose.RESTART_PENDING
 
     def fake_run(cmd, check):
         seen.append((cmd[4], marker.exists()))
+        if cmd[4] == "up" and during_up is not None:
+            during_up(marker)
         if cmd[4] == "up" and up_error is not None:
             raise up_error
 
@@ -157,21 +159,49 @@ class TestHardRestartMarksItsOwnRun(unittest.TestCase):
             project = setup_compose_dir(Path(td), "mailu")
             with self.assertRaises(subprocess.CalledProcessError):
                 restart(project, subprocess.CalledProcessError(1, ["up", "-d"]))
-            kept, _ = probe(td, ["mailu"], COMPOSE, new=mock.Mock())
+            left = (project / compose.RESTART_PENDING).exists()
+            run = mock.Mock()
+            kept, _ = probe(td, ["mailu"], COMPOSE, new=run)
 
+        self.assertTrue(left)
         self.assertEqual(kept, ["mailu"])
+        run.assert_not_called()
 
     def test_a_mark_that_cannot_be_written_does_not_stop_the_restart(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             project = setup_compose_dir(Path(td), "mailu")
             with mock.patch.object(
-                compose.Path, "touch", side_effect=PermissionError("read-only")
+                compose.Path, "write_text", side_effect=PermissionError("read-only")
             ):
                 seen, out = restart(project, None)
 
         self.assertEqual(seen, [("down", False), ("up", False)])
         self.assertIn("cannot mark the hard restart", out)
         self.assertIn("read-only", out)
+
+    def test_a_mark_that_cannot_be_removed_does_not_stop_the_run(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            project = setup_compose_dir(Path(td), "mailu")
+            with mock.patch.object(
+                compose.Path, "unlink", side_effect=PermissionError("read-only")
+            ):
+                seen, out = restart(project, None)
+
+        self.assertEqual(seen, [("down", True), ("up", True)])
+        self.assertIn("cannot remove the pending mark", out)
+        self.assertIn("read-only", out)
+
+    def test_an_overlapping_run_keeps_the_mark_it_wrote(self) -> None:
+        def other_run_marks(marker: Path) -> None:
+            marker.write_text("other run")
+
+        with tempfile.TemporaryDirectory() as td:
+            project = setup_compose_dir(Path(td), "mailu")
+            restart(project, None, during_up=other_run_marks)
+            marker = project / compose.RESTART_PENDING
+            left = marker.read_text() if marker.exists() else None
+
+        self.assertEqual(left, "other run")
 
 
 def drive(kept: list[str]) -> list[tuple]:
