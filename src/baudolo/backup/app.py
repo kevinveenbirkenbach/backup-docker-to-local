@@ -167,7 +167,7 @@ def main() -> int:
     print("Finished volume backups.", flush=True)
 
     print("Handling Docker Compose services...", flush=True)
-    handle_docker_compose_services(args.compose_dir, restartable)
+    skipped = handle_docker_compose_services(args.compose_dir, restartable)
 
     if failed:
         print(
@@ -176,5 +176,11 @@ def main() -> int:
             file=sys.stderr,
             flush=True,
         )
-        return 1
-    return 0
+    if skipped:
+        print(
+            f"ERROR: {len(skipped)} project(s) could not be locked and were not "
+            f"hard-restarted: {', '.join(skipped)}",
+            file=sys.stderr,
+            flush=True,
+        )
+    return 1 if failed or skipped else 0
