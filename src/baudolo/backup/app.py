@@ -8,7 +8,7 @@ from datetime import datetime
 from pathlib import Path
 
 from .cli import parse_args
-from .compose import handle_docker_compose_services
+from .compose import compose_projects_with_containers, handle_docker_compose_services
 from .docker import (
     change_containers_status,
     containers_using_volume,
@@ -42,6 +42,10 @@ def main() -> int:
     version_dir = create_version_directory(versions_dir, backup_time)
 
     databases_df = None if args.only_files else load_databases_df(args.databases_csv)
+
+    restartable = compose_projects_with_containers(
+        args.compose_dir, args.hard_restart_projects
+    )
 
     print("💾 Start volume backups...", flush=True)
 
@@ -163,7 +167,7 @@ def main() -> int:
     print("Finished volume backups.", flush=True)
 
     print("Handling Docker Compose services...", flush=True)
-    handle_docker_compose_services(args.compose_dir, args.hard_restart_projects)
+    skipped = handle_docker_compose_services(args.compose_dir, restartable)
 
     if failed:
         print(
@@ -172,5 +176,11 @@ def main() -> int:
             file=sys.stderr,
             flush=True,
         )
-        return 1
-    return 0
+    if skipped:
+        print(
+            f"ERROR: {len(skipped)} project(s) could not be locked and were not "
+            f"hard-restarted: {', '.join(skipped)}",
+            file=sys.stderr,
+            flush=True,
+        )
+    return 1 if failed or skipped else 0

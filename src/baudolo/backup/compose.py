@@ -1,9 +1,19 @@
 from __future__ import annotations
 
+import fcntl
 import os
 import shutil
 import subprocess
+import sys
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
+RESTART_PENDING = ".baudolo-hard-restart-pending"
+RESTART_LOCK = ".baudolo-hard-restart.lock"
 
 
 def _build_compose_cmd(project_dir: str, passthrough: list[str]) -> list[str]:
@@ -60,23 +70,193 @@ def _find_compose_file(project_dir: str) -> Path | None:
     return None
 
 
-def hard_restart_docker_services(dir_path: str) -> None:
+def _compose_container_ids(dir_path: str) -> str | None:
+    """Ask compose for every container of a project, running or stopped.
+
+    Args:
+        dir_path: the compose project directory.
+
+    Returns:
+        The container IDs compose printed, or None when compose did not answer.
+    """
+    try:
+        result = subprocess.run(
+            _build_compose_cmd(dir_path, ["ps", "--all", "--quiet"]),
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+    except (OSError, RuntimeError) as error:
+        print(f"compose ps did not start in {dir_path}: {error}", flush=True)
+        return None
+    if result.returncode != 0:
+        print(
+            f"compose ps exited {result.returncode} in {dir_path}:\n{result.stderr}",
+            flush=True,
+        )
+        return None
+    return result.stdout
+
+
+def compose_projects_with_containers(
+    parent_directory: str, names: list[str]
+) -> list[str]:
+    """Pick the compose projects that still hold a container.
+
+    Args:
+        parent_directory: the directory holding one compose project dir per name.
+        names: the project dir names to check.
+
+    Returns:
+        The names, in their given order, whose project dir holds a compose file
+        and a container in any state, a hard restart of an earlier run that did
+        not finish, or a state compose cannot tell; a hard restart brings
+        exactly these back. A project torn down with `compose down` is left
+        out.
+    """
+    kept = []
+    for name in names:
+        dir_path = str(Path(parent_directory) / name)
+        try:
+            if _find_compose_file(dir_path) is None:
+                continue
+            with _project_lock(dir_path):
+                pending = (Path(dir_path) / RESTART_PENDING).exists()
+                ids = None if pending else _compose_container_ids(dir_path)
+        except OSError as error:
+            print(f"cannot read or lock {dir_path}: {error}", flush=True)
+            pending = False
+            ids = None
+        if pending:
+            print(
+                f"{name}: an earlier hard restart did not finish, so the backup "
+                f"restarts it again. Delete {Path(dir_path) / RESTART_PENDING} "
+                "to keep it down.",
+                flush=True,
+            )
+            kept.append(name)
+        elif ids is None:
+            print(
+                f"{name}: compose cannot tell its state, so the backup restarts it "
+                "as before.",
+                flush=True,
+            )
+            kept.append(name)
+        elif ids.strip():
+            kept.append(name)
+        else:
+            print(
+                f"{name}: compose holds no container of it, so the backup leaves it "
+                "down instead of restarting it.",
+                flush=True,
+            )
+    return kept
+
+
+@contextmanager
+def _project_lock(dir_path: str) -> Iterator[None]:
+    """Hold an exclusive lock on the project's lock file until the block ends.
+
+    The lock file is created readable by the backup's user only.
+
+    Args:
+        dir_path: the compose project directory.
+
+    Raises:
+        OSError: the lock file cannot be opened or locked.
+    """
+    fd = os.open(
+        Path(dir_path) / RESTART_LOCK,
+        os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC,
+        0o600,
+    )
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
+def _mark_pending(pending: Path) -> None:
+    """Create the pending mark.
+
+    Args:
+        pending: the mark in the project dir.
+    """
+    try:
+        pending.touch()
+    except OSError as error:
+        print(
+            f"cannot mark the hard restart of {pending.parent} as pending: "
+            f"{error}. If it does not finish, the next backup may take the "
+            "project for torn down and leave it down.",
+            flush=True,
+        )
+
+
+def _clear_pending(pending: Path) -> None:
+    """Remove the pending mark.
+
+    Args:
+        pending: the mark in the project dir.
+    """
+    try:
+        pending.unlink(missing_ok=True)
+    except OSError as error:
+        print(f"cannot remove the pending mark {pending}: {error}", flush=True)
+
+
+def hard_restart_docker_services(dir_path: str) -> bool:
+    """Run `down` and `up -d` for a project under its lock and pending mark.
+
+    Args:
+        dir_path: the compose project directory.
+
+    Returns:
+        False when the project cannot be locked; it is then neither torn down
+        nor brought up.
+    """
     print(f"Hard restart compose services in: {dir_path}", flush=True)
 
     down_cmd = _build_compose_cmd(dir_path, ["down"])
     up_cmd = _build_compose_cmd(dir_path, ["up", "-d"])
+    pending = Path(dir_path) / RESTART_PENDING
 
-    print(">>> " + " ".join(down_cmd), flush=True)
-    subprocess.run(down_cmd, check=True)
+    with ExitStack() as stack:
+        try:
+            stack.enter_context(_project_lock(dir_path))
+        except OSError as error:
+            print(
+                f"ERROR: cannot lock {dir_path}: {error}. Its hard restart is skipped.",
+                file=sys.stderr,
+                flush=True,
+            )
+            return False
+        _mark_pending(pending)
 
-    print(">>> " + " ".join(up_cmd), flush=True)
-    subprocess.run(up_cmd, check=True)
+        print(">>> " + " ".join(down_cmd), flush=True)
+        subprocess.run(down_cmd, check=True)
+
+        print(">>> " + " ".join(up_cmd), flush=True)
+        subprocess.run(up_cmd, check=True)
+        _clear_pending(pending)
+    return True
 
 
 def handle_docker_compose_services(
     parent_directory: str,
     hard_restart_required: list[str],
-) -> None:
+) -> list[str]:
+    """Hard-restart the named projects that hold a compose file.
+
+    Args:
+        parent_directory: the directory holding one compose project dir per name.
+        hard_restart_required: the project dir names to hard-restart.
+
+    Returns:
+        The names whose hard restart was skipped because they cannot be locked.
+    """
+    skipped = []
     for entry in os.scandir(parent_directory):
         if not entry.is_dir():
             continue
@@ -93,6 +273,8 @@ def handle_docker_compose_services(
 
         if name in hard_restart_required:
             print(f"{name}: hard restart required.", flush=True)
-            hard_restart_docker_services(dir_path)
+            if not hard_restart_docker_services(dir_path):
+                skipped.append(name)
         else:
             print(f"{name}: no restart required.", flush=True)
+    return skipped

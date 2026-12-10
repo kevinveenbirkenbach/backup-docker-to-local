@@ -34,7 +34,7 @@ def drive(argv: list[str], dump_result: VolumeOutcome) -> dict:
         mock.patch.object(app, "inspect_backing", return_value=Backing("/data")),
         mock.patch.object(app, "write_manifest") as manifest,
         mock.patch.object(app, "stamp_directory"),
-        mock.patch.object(app, "handle_docker_compose_services"),
+        mock.patch.object(app, "handle_docker_compose_services", return_value=[]),
         mock.patch("os.path.isdir", return_value=True),
         mock.patch.object(app, "backup_volume"),
         mock.patch.object(app, "filter_stoppable", return_value=[]),

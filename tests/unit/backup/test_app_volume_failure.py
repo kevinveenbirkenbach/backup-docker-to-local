@@ -68,7 +68,7 @@ def drive(backups_dir: str, dump_error: Exception) -> dict:
         mock.patch.object(app, "requires_stop", return_value=False),
         mock.patch.object(app, "backup_volume", side_effect=copy),
         mock.patch.object(app, "stamp_directory", side_effect=stamp),
-        mock.patch.object(app, "handle_docker_compose_services"),
+        mock.patch.object(app, "handle_docker_compose_services", return_value=[]),
         contextlib.redirect_stdout(io.StringIO()),
         contextlib.redirect_stderr(stderr),
     ):

@@ -44,7 +44,7 @@ def drive(*, stop: bool, fail_live: bool) -> list[str]:
         ),
         mock.patch.object(app, "write_manifest"),
         mock.patch.object(app, "stamp_directory"),
-        mock.patch.object(app, "handle_docker_compose_services"),
+        mock.patch.object(app, "handle_docker_compose_services", return_value=[]),
         mock.patch.object(app, "backup_volume", side_effect=record),
     ):
         app.main()
