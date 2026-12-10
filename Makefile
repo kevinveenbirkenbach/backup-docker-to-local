@@ -79,4 +79,4 @@ test-integration-run:
 # network, loads the freshly built image into it, and runs tests/e2e inside a
 # container that talks to DinD via DOCKER_HOST.
 test-e2e-run:
-	@bash scripts/test-e2e.sh
+	@bash tests/run-e2e.sh
