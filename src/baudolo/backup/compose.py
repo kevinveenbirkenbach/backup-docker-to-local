@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import uuid
 from pathlib import Path
 
 RESTART_PENDING = ".baudolo-hard-restart-pending"
@@ -146,26 +147,62 @@ def compose_projects_with_containers(
     return kept
 
 
+def _mark_pending(pending: Path) -> str | None:
+    """Write this run's token into the pending mark.
+
+    Args:
+        pending: the mark in the project dir.
+
+    Returns:
+        The token, or None when the mark could not be written.
+    """
+    token = uuid.uuid4().hex
+    try:
+        pending.write_text(token)
+    except OSError as error:
+        print(
+            f"cannot mark the hard restart of {pending.parent} as pending: {error}",
+            flush=True,
+        )
+        return None
+    return token
+
+
+def _clear_pending(pending: Path, token: str | None) -> None:
+    """Remove the pending mark while it still holds this run's token.
+
+    A run that overlaps on the same project overwrites the token, so its mark
+    survives until its own `up -d` succeeds.
+
+    Args:
+        pending: the mark in the project dir.
+        token: what :func:`_mark_pending` returned.
+    """
+    if token is None:
+        return
+    try:
+        if pending.read_text() == token:
+            pending.unlink()
+    except FileNotFoundError:
+        return
+    except OSError as error:
+        print(f"cannot remove the pending mark {pending}: {error}", flush=True)
+
+
 def hard_restart_docker_services(dir_path: str) -> None:
     print(f"Hard restart compose services in: {dir_path}", flush=True)
 
     down_cmd = _build_compose_cmd(dir_path, ["down"])
     up_cmd = _build_compose_cmd(dir_path, ["up", "-d"])
     pending = Path(dir_path) / RESTART_PENDING
-    try:
-        pending.touch()
-    except OSError as error:
-        print(
-            f"cannot mark the hard restart of {dir_path} as pending: {error}",
-            flush=True,
-        )
+    token = _mark_pending(pending)
 
     print(">>> " + " ".join(down_cmd), flush=True)
     subprocess.run(down_cmd, check=True)
 
     print(">>> " + " ".join(up_cmd), flush=True)
     subprocess.run(up_cmd, check=True)
-    pending.unlink(missing_ok=True)
+    _clear_pending(pending, token)
 
 
 def handle_docker_compose_services(
