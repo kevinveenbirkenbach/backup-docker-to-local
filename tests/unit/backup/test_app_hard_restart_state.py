@@ -7,8 +7,9 @@ import io
 import os
 import subprocess
 import tempfile
+import threading
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
@@ -122,9 +123,48 @@ class TestComposeProjectsWithContainers(unittest.TestCase):
         self.assertIn("mailu: an earlier hard restart did not finish", out)
         self.assertIn(f"Delete {mailu / compose.RESTART_PENDING} to keep it down", out)
 
+    def test_a_project_that_cannot_be_locked_is_kept(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            setup_compose_dir(Path(td), "mailu")
+            run = mock.Mock()
+            with mock.patch.object(
+                compose, "fcntl", **{"flock.side_effect": OSError("no locks")}
+            ):
+                kept, out = probe(td, ["mailu"], COMPOSE, new=run)
+
+        self.assertEqual(kept, ["mailu"])
+        run.assert_not_called()
+        self.assertIn("cannot read or lock", out)
+        self.assertIn("no locks", out)
+        self.assertIn("mailu: compose cannot tell its state", out)
+
+    def test_the_probe_waits_for_a_hard_restart_in_progress(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            project = setup_compose_dir(Path(td), "mailu")
+            fd = os.open(project / compose.RESTART_LOCK, os.O_RDWR | os.O_CREAT, 0o600)
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            torn_down = mock.Mock(returncode=0, stdout="", stderr="")
+            result: dict[str, list[str]] = {}
+
+            def run_probe() -> None:
+                result["kept"], _ = probe(
+                    td, ["mailu"], COMPOSE, return_value=torn_down
+                )
+
+            thread = threading.Thread(target=run_probe)
+            thread.start()
+            thread.join(0.5)
+            waiting = thread.is_alive()
+            (project / compose.RESTART_PENDING).touch()
+            os.close(fd)
+            thread.join(5)
+
+        self.assertTrue(waiting)
+        self.assertEqual(result["kept"], ["mailu"])
+
 
 def locked_by_another(project: Path) -> bool:
-    fd = os.open(project, os.O_RDONLY)
+    fd = os.open(project / compose.RESTART_LOCK, os.O_RDONLY)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
@@ -136,7 +176,7 @@ def locked_by_another(project: Path) -> bool:
 
 def restart(
     project: Path, up_error: Exception | None
-) -> tuple[list[tuple[str, bool, bool]], str]:
+) -> tuple[list[tuple[str, bool, bool]], str, bool]:
     seen: list[tuple[str, bool, bool]] = []
     marker = project / compose.RESTART_PENDING
 
@@ -150,22 +190,32 @@ def restart(
         mock.patch.object(compose.shutil, "which", return_value=COMPOSE),
         mock.patch.object(compose.subprocess, "run", new=fake_run),
         redirect_stdout(out),
+        redirect_stderr(out),
     ):
-        compose.hard_restart_docker_services(str(project))
-    return seen, out.getvalue()
+        done = compose.hard_restart_docker_services(str(project))
+    return seen, out.getvalue(), done
 
 
 class TestHardRestartMarksItsOwnRun(unittest.TestCase):
     def test_the_mark_and_the_lock_span_down_and_up(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             project = setup_compose_dir(Path(td), "mailu")
-            seen, _ = restart(project, None)
+            seen, _, done = restart(project, None)
             left = (project / compose.RESTART_PENDING).exists()
             locked = locked_by_another(project)
 
         self.assertEqual(seen, [("down", True, True), ("up", True, True)])
+        self.assertTrue(done)
         self.assertFalse(left)
         self.assertFalse(locked)
+
+    def test_only_the_backup_user_can_open_the_lock_file(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            project = setup_compose_dir(Path(td), "mailu")
+            restart(project, None)
+            mode = (project / compose.RESTART_LOCK).stat().st_mode
+
+        self.assertEqual(mode & 0o777, 0o600)
 
     def test_a_failed_up_leaves_the_mark_and_releases_the_lock(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -186,7 +236,7 @@ class TestHardRestartMarksItsOwnRun(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             project = setup_compose_dir(Path(td), "mailu")
             (project / compose.RESTART_PENDING).touch()
-            seen, _ = restart(project, None)
+            seen, _, _ = restart(project, None)
             left = (project / compose.RESTART_PENDING).exists()
 
         self.assertEqual(seen, [("down", True, True), ("up", True, True)])
@@ -198,7 +248,7 @@ class TestHardRestartMarksItsOwnRun(unittest.TestCase):
             with mock.patch.object(
                 compose.Path, "touch", side_effect=PermissionError("read-only")
             ):
-                seen, out = restart(project, None)
+                seen, out, _ = restart(project, None)
 
         self.assertEqual(seen, [("down", False, True), ("up", False, True)])
         self.assertIn("cannot mark the hard restart", out)
@@ -210,25 +260,60 @@ class TestHardRestartMarksItsOwnRun(unittest.TestCase):
             with mock.patch.object(
                 compose.Path, "unlink", side_effect=PermissionError("read-only")
             ):
-                seen, out = restart(project, None)
+                seen, out, _ = restart(project, None)
 
         self.assertEqual(seen, [("down", True, True), ("up", True, True)])
         self.assertIn("cannot remove the pending mark", out)
         self.assertIn("read-only", out)
 
-    def test_a_dir_that_cannot_be_locked_is_still_restarted(self) -> None:
-        with tempfile.TemporaryDirectory() as td:
-            project = setup_compose_dir(Path(td), "mailu")
-            with mock.patch.object(
-                compose, "fcntl", **{"flock.side_effect": OSError("no locks")}
-            ):
-                seen, out = restart(project, None)
-            left = (project / compose.RESTART_PENDING).exists()
+    def test_a_project_that_cannot_be_locked_is_not_torn_down(self) -> None:
+        for target, patch in (
+            ("fcntl", {"flock.side_effect": OSError("no locks")}),
+            ("os", {"open.side_effect": PermissionError("read-only")}),
+        ):
+            with self.subTest(target=target), tempfile.TemporaryDirectory() as td:
+                project = setup_compose_dir(Path(td), "mailu")
+                with mock.patch.object(compose, target, **patch):
+                    seen, out, done = restart(project, None)
+                left = (project / compose.RESTART_PENDING).exists()
 
-        self.assertEqual(seen, [("down", True, False), ("up", True, False)])
-        self.assertFalse(left)
-        self.assertIn(f"cannot lock {project}", out)
-        self.assertIn("no locks", out)
+                self.assertEqual(seen, [])
+                self.assertFalse(done)
+                self.assertFalse(left)
+                self.assertIn(f"ERROR: cannot lock {project}", out)
+                self.assertIn("hard restart is skipped", out)
+
+    def test_a_project_that_cannot_be_locked_is_reported_and_the_next_restarted(
+        self,
+    ) -> None:
+        seen: list[tuple[str, str]] = []
+
+        def fake_run(cmd, check):
+            seen.append((Path(cmd[2]).name, cmd[4]))
+
+        real_open = os.open
+
+        def refuse_mailu(path, flags, mode):
+            if Path(path).parent.name == "mailu":
+                raise PermissionError("read-only")
+            return real_open(path, flags, mode)
+
+        with tempfile.TemporaryDirectory() as td:
+            setup_compose_dir(Path(td), "mailu")
+            setup_compose_dir(Path(td), "stalwart")
+            with (
+                mock.patch.object(compose.shutil, "which", return_value=COMPOSE),
+                mock.patch.object(compose.subprocess, "run", new=fake_run),
+                mock.patch.object(compose.os, "open", new=refuse_mailu),
+                redirect_stdout(io.StringIO()),
+                redirect_stderr(io.StringIO()),
+            ):
+                skipped = compose.handle_docker_compose_services(
+                    td, ["mailu", "stalwart"]
+                )
+
+        self.assertEqual(skipped, ["mailu"])
+        self.assertEqual(seen, [("stalwart", "down"), ("stalwart", "up")])
 
     def test_a_mark_that_cannot_be_removed_still_restarts_the_next_project(
         self,
@@ -262,8 +347,9 @@ class TestHardRestartMarksItsOwnRun(unittest.TestCase):
         )
 
 
-def drive(kept: list[str]) -> list[tuple]:
+def drive(kept: list[str], skipped: list[str]) -> tuple[list[tuple], int, str]:
     events: list[tuple] = []
+    err = io.StringIO()
 
     def record_probe(parent, names):
         events.append(("probe", parent, list(names)))
@@ -274,6 +360,7 @@ def drive(kept: list[str]) -> list[tuple]:
 
     def record_restart(parent, names):
         events.append(("restart", parent, list(names)))
+        return skipped
 
     with (
         mock.patch("sys.argv", ARGV),
@@ -299,22 +386,30 @@ def drive(kept: list[str]) -> list[tuple]:
             app, "handle_docker_compose_services", side_effect=record_restart
         ),
         redirect_stdout(io.StringIO()),
+        redirect_stderr(err),
     ):
-        app.main()
-    return events
+        code = app.main()
+    return events, code, err.getvalue()
 
 
 class TestHardRestartSparesATornDownProject(unittest.TestCase):
     def test_a_torn_down_project_is_not_brought_back(self) -> None:
-        events = drive(["mailu"])
+        events, code, _ = drive(["mailu"], [])
         self.assertEqual(events[0], ("probe", "/compose", ["mailu", "stalwart"]))
         self.assertEqual(events[-1], ("restart", "/compose", ["mailu"]))
+        self.assertEqual(code, 0)
 
     def test_the_state_is_read_before_any_container_stops(self) -> None:
-        events = drive(["mailu"])
+        events, _, _ = drive(["mailu"], [])
         self.assertEqual(
             [event[0] for event in events], ["probe", "stop", "start", "restart"]
         )
+
+    def test_a_skipped_hard_restart_fails_the_run(self) -> None:
+        _, code, err = drive(["mailu"], ["mailu"])
+        self.assertEqual(code, 1)
+        self.assertIn("1 project(s) could not be locked", err)
+        self.assertIn("mailu", err)
 
 
 if __name__ == "__main__":
