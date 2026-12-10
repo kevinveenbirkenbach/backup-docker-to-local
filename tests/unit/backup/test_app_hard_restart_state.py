@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import fcntl
 import io
+import os
 import subprocess
 import tempfile
 import unittest
@@ -121,16 +123,25 @@ class TestComposeProjectsWithContainers(unittest.TestCase):
         self.assertIn(f"Delete {mailu / compose.RESTART_PENDING} to keep it down", out)
 
 
+def locked_by_another(project: Path) -> bool:
+    fd = os.open(project, os.O_RDONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    finally:
+        os.close(fd)
+    return False
+
+
 def restart(
-    project: Path, up_error: Exception | None, during_up=None
-) -> tuple[list[tuple[str, bool]], str]:
-    seen: list[tuple[str, bool]] = []
+    project: Path, up_error: Exception | None
+) -> tuple[list[tuple[str, bool, bool]], str]:
+    seen: list[tuple[str, bool, bool]] = []
     marker = project / compose.RESTART_PENDING
 
     def fake_run(cmd, check):
-        seen.append((cmd[4], marker.exists()))
-        if cmd[4] == "up" and during_up is not None:
-            during_up(marker)
+        seen.append((cmd[4], marker.exists(), locked_by_another(project)))
         if cmd[4] == "up" and up_error is not None:
             raise up_error
 
@@ -145,37 +156,51 @@ def restart(
 
 
 class TestHardRestartMarksItsOwnRun(unittest.TestCase):
-    def test_the_mark_spans_down_and_up_and_goes_after_success(self) -> None:
+    def test_the_mark_and_the_lock_span_down_and_up(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             project = setup_compose_dir(Path(td), "mailu")
             seen, _ = restart(project, None)
             left = (project / compose.RESTART_PENDING).exists()
+            locked = locked_by_another(project)
 
-        self.assertEqual(seen, [("down", True), ("up", True)])
+        self.assertEqual(seen, [("down", True, True), ("up", True, True)])
         self.assertFalse(left)
+        self.assertFalse(locked)
 
-    def test_a_failed_up_leaves_the_mark_for_the_next_run(self) -> None:
+    def test_a_failed_up_leaves_the_mark_and_releases_the_lock(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             project = setup_compose_dir(Path(td), "mailu")
             with self.assertRaises(subprocess.CalledProcessError):
                 restart(project, subprocess.CalledProcessError(1, ["up", "-d"]))
             left = (project / compose.RESTART_PENDING).exists()
+            locked = locked_by_another(project)
             run = mock.Mock()
             kept, _ = probe(td, ["mailu"], COMPOSE, new=run)
 
         self.assertTrue(left)
+        self.assertFalse(locked)
         self.assertEqual(kept, ["mailu"])
         run.assert_not_called()
+
+    def test_a_later_restart_clears_the_mark_an_earlier_run_left(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            project = setup_compose_dir(Path(td), "mailu")
+            (project / compose.RESTART_PENDING).touch()
+            seen, _ = restart(project, None)
+            left = (project / compose.RESTART_PENDING).exists()
+
+        self.assertEqual(seen, [("down", True, True), ("up", True, True)])
+        self.assertFalse(left)
 
     def test_a_mark_that_cannot_be_written_does_not_stop_the_restart(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             project = setup_compose_dir(Path(td), "mailu")
             with mock.patch.object(
-                compose.Path, "write_text", side_effect=PermissionError("read-only")
+                compose.Path, "touch", side_effect=PermissionError("read-only")
             ):
                 seen, out = restart(project, None)
 
-        self.assertEqual(seen, [("down", False), ("up", False)])
+        self.assertEqual(seen, [("down", False, True), ("up", False, True)])
         self.assertIn("cannot mark the hard restart", out)
         self.assertIn("read-only", out)
 
@@ -187,21 +212,54 @@ class TestHardRestartMarksItsOwnRun(unittest.TestCase):
             ):
                 seen, out = restart(project, None)
 
-        self.assertEqual(seen, [("down", True), ("up", True)])
+        self.assertEqual(seen, [("down", True, True), ("up", True, True)])
         self.assertIn("cannot remove the pending mark", out)
         self.assertIn("read-only", out)
 
-    def test_an_overlapping_run_keeps_the_mark_it_wrote(self) -> None:
-        def other_run_marks(marker: Path) -> None:
-            marker.write_text("other run")
-
+    def test_a_dir_that_cannot_be_locked_is_still_restarted(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             project = setup_compose_dir(Path(td), "mailu")
-            restart(project, None, during_up=other_run_marks)
-            marker = project / compose.RESTART_PENDING
-            left = marker.read_text() if marker.exists() else None
+            with mock.patch.object(
+                compose, "fcntl", **{"flock.side_effect": OSError("no locks")}
+            ):
+                seen, out = restart(project, None)
+            left = (project / compose.RESTART_PENDING).exists()
 
-        self.assertEqual(left, "other run")
+        self.assertEqual(seen, [("down", True, False), ("up", True, False)])
+        self.assertFalse(left)
+        self.assertIn(f"cannot lock {project}", out)
+        self.assertIn("no locks", out)
+
+    def test_a_mark_that_cannot_be_removed_still_restarts_the_next_project(
+        self,
+    ) -> None:
+        seen: list[tuple[str, str]] = []
+
+        def fake_run(cmd, check):
+            seen.append((Path(cmd[2]).name, cmd[4]))
+
+        with tempfile.TemporaryDirectory() as td:
+            setup_compose_dir(Path(td), "mailu")
+            setup_compose_dir(Path(td), "stalwart")
+            with (
+                mock.patch.object(compose.shutil, "which", return_value=COMPOSE),
+                mock.patch.object(compose.subprocess, "run", new=fake_run),
+                mock.patch.object(
+                    compose.Path, "unlink", side_effect=PermissionError("read-only")
+                ),
+                redirect_stdout(io.StringIO()),
+            ):
+                compose.handle_docker_compose_services(td, ["mailu", "stalwart"])
+
+        self.assertCountEqual(
+            seen,
+            [
+                ("mailu", "down"),
+                ("mailu", "up"),
+                ("stalwart", "down"),
+                ("stalwart", "up"),
+            ],
+        )
 
 
 def drive(kept: list[str]) -> list[tuple]:
