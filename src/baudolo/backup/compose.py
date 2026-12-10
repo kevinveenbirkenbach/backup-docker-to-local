@@ -1,10 +1,15 @@
 from __future__ import annotations
 
+import fcntl
 import os
 import shutil
 import subprocess
-import uuid
+from contextlib import contextmanager
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 RESTART_PENDING = ".baudolo-hard-restart-pending"
 
@@ -147,44 +152,58 @@ def compose_projects_with_containers(
     return kept
 
 
-def _mark_pending(pending: Path) -> str | None:
-    """Write this run's token into the pending mark.
+@contextmanager
+def _project_lock(dir_path: str) -> Iterator[None]:
+    """Hold an exclusive lock on the project dir until the block ends.
+
+    A second run on the same project waits here, so one run's mark, down,
+    up -d and clear never interleave with another's.
 
     Args:
-        pending: the mark in the project dir.
-
-    Returns:
-        The token, or None when the mark could not be written.
+        dir_path: the compose project directory.
     """
-    token = uuid.uuid4().hex
+    fd = None
     try:
-        pending.write_text(token)
+        fd = os.open(dir_path, os.O_RDONLY)
+        fcntl.flock(fd, fcntl.LOCK_EX)
     except OSError as error:
         print(
-            f"cannot mark the hard restart of {pending.parent} as pending: {error}",
+            f"cannot lock {dir_path}: {error}. Its hard restart runs without "
+            "waiting for another backup's.",
             flush=True,
         )
-        return None
-    return token
+    try:
+        yield
+    finally:
+        if fd is not None:
+            os.close(fd)
 
 
-def _clear_pending(pending: Path, token: str | None) -> None:
-    """Remove the pending mark while it still holds this run's token.
-
-    A run that overlaps on the same project overwrites the token, so its mark
-    survives until its own `up -d` succeeds.
+def _mark_pending(pending: Path) -> None:
+    """Create the pending mark.
 
     Args:
         pending: the mark in the project dir.
-        token: what :func:`_mark_pending` returned.
     """
-    if token is None:
-        return
     try:
-        if pending.read_text() == token:
-            pending.unlink()
-    except FileNotFoundError:
-        return
+        pending.touch()
+    except OSError as error:
+        print(
+            f"cannot mark the hard restart of {pending.parent} as pending: "
+            f"{error}. If it does not finish, the next backup may take the "
+            "project for torn down and leave it down.",
+            flush=True,
+        )
+
+
+def _clear_pending(pending: Path) -> None:
+    """Remove the pending mark.
+
+    Args:
+        pending: the mark in the project dir.
+    """
+    try:
+        pending.unlink(missing_ok=True)
     except OSError as error:
         print(f"cannot remove the pending mark {pending}: {error}", flush=True)
 
@@ -195,14 +214,16 @@ def hard_restart_docker_services(dir_path: str) -> None:
     down_cmd = _build_compose_cmd(dir_path, ["down"])
     up_cmd = _build_compose_cmd(dir_path, ["up", "-d"])
     pending = Path(dir_path) / RESTART_PENDING
-    token = _mark_pending(pending)
 
-    print(">>> " + " ".join(down_cmd), flush=True)
-    subprocess.run(down_cmd, check=True)
+    with _project_lock(dir_path):
+        _mark_pending(pending)
 
-    print(">>> " + " ".join(up_cmd), flush=True)
-    subprocess.run(up_cmd, check=True)
-    _clear_pending(pending, token)
+        print(">>> " + " ".join(down_cmd), flush=True)
+        subprocess.run(down_cmd, check=True)
+
+        print(">>> " + " ".join(up_cmd), flush=True)
+        subprocess.run(up_cmd, check=True)
+        _clear_pending(pending)
 
 
 def handle_docker_compose_services(
