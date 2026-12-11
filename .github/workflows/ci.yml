@@ -40,7 +40,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends zfsutils-linux
           sudo modprobe zfs
-          zpool version
+          sudo zpool version
 
       - name: Run all tests via Makefile
         env:

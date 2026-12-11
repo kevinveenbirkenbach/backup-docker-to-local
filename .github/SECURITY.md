@@ -3,8 +3,8 @@
 ## Supported Versions
 
 Only the latest release receives security fixes. Fixes land on `main` and ship
-with the next release; the `stable` tag and the published container images
-follow the highest released version.
+with the next release. The `stable` tag and image point at the release whose
+build finished last.
 
 ## Reporting a Vulnerability
 
