@@ -109,6 +109,28 @@ def containers_using_volume(volume_name: str) -> list[str]:
     )
 
 
+def starting_containers(project_dir: str) -> list[str]:
+    """
+    Args:
+        project_dir: the absolute directory compose runs the project in.
+
+    Returns:
+        The names of its containers whose health check has not passed yet.
+    """
+    return execute_shell_command(
+        [
+            "docker",
+            "ps",
+            "--filter",
+            f"label=com.docker.compose.project.working_dir={project_dir}",
+            "--filter",
+            "health=starting",
+            "--format",
+            "{{.Names}}",
+        ]
+    )
+
+
 def is_swarm_task(container: str) -> bool:
     """Swarm-managed task containers must never be stopped or started
     manually: the orchestrator replaces the stopped task and a later

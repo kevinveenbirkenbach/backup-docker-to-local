@@ -8,7 +8,7 @@
 import time
 import unittest
 
-from .helpers import (
+from tests.e2e.helpers import (
     backup_path,
     backup_run,
     create_minimal_compose_dir,
