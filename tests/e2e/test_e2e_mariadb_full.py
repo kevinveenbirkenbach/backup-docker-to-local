@@ -11,6 +11,7 @@ from .helpers import (
     create_minimal_compose_dir,
     docker_exec,
     docker_run,
+    drop_and_restore_mariadb,
     dump_text,
     ensure_empty_dir,
     latest_version_dir,
@@ -101,38 +102,7 @@ class TestE2EMariaDBFull(unittest.TestCase):
         )
 
         cls.hash, cls.version = latest_version_dir(cls.backups_dir, cls.repo_name)
-
-        # Wipe DB via the dedicated user (TCP)
-        docker_exec(
-            cls.db_container,
-            f'mariadb -h 127.0.0.1 -u{cls.db_user} -e "DROP TABLE {cls.db_name}.t;"',
-            secrets={"MYSQL_PWD": cls.db_password},
-            check=True,
-        )
-
-        # Restore DB (uses baudolo-restore which execs mysql/mariadb inside the container)
-        run(
-            [
-                "baudolo-restore",
-                "mariadb",
-                cls.db_volume,
-                cls.hash,
-                cls.version,
-                "--backups-dir",
-                cls.backups_dir,
-                "--repo-name",
-                cls.repo_name,
-                "--container",
-                cls.db_container,
-                "--db-name",
-                cls.db_name,
-                "--db-user",
-                cls.db_user,
-                "--db-password-stdin",
-                "--empty",
-            ],
-            stdin_text=cls.db_password,
-        )
+        drop_and_restore_mariadb(cls)
 
     @classmethod
     def tearDownClass(cls) -> None:
