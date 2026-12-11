@@ -1,21 +1,33 @@
----
 version: 2
+
 updates:
-  - package-ecosystem: github-actions
-    directory: /
+  - package-ecosystem: "pip"
+    directories:
+      - "/"
     schedule:
-      interval: weekly
+      interval: "weekly"
+    open-pull-requests-limit: 0
     groups:
-      actions:
-        patterns:
-          - "*"
+      pip-security:
+        applies-to: security-updates
+        patterns: ["*"]
 
-  - package-ecosystem: docker
-    directory: /
+  - package-ecosystem: "github-actions"
+    directories:
+      - "/"
     schedule:
-      interval: weekly
+      interval: "weekly"
+    groups:
+      github-actions:
+        applies-to: version-updates
+        patterns: ["*"]
 
-  - package-ecosystem: pip
-    directory: /
+  - package-ecosystem: "docker"
+    directories:
+      - "**/*"
     schedule:
-      interval: weekly
+      interval: "weekly"
+    groups:
+      docker:
+        applies-to: version-updates
+        patterns: ["*"]
