@@ -26,6 +26,7 @@ from .helpers import (
     backup_run,
     cleanup_docker,
     create_minimal_compose_dir,
+    docker_run,
     dump_text,
     ensure_empty_dir,
     latest_version_dir,
@@ -63,15 +64,10 @@ class TestE2EAppContainerShipsClientTools(unittest.TestCase):
         run(["docker", "volume", "create", cls.engine_volume])
         run(["docker", "volume", "create", cls.app_volume])
 
-        run(
+        docker_run(
             [
-                "docker",
-                "run",
-                "-d",
                 "--name",
                 cls.engine,
-                "-e",
-                "POSTGRES_PASSWORD=shoppw",
                 "-e",
                 "POSTGRES_DB=shopdb",
                 "-e",
@@ -79,7 +75,8 @@ class TestE2EAppContainerShipsClientTools(unittest.TestCase):
                 "-v",
                 f"{cls.engine_volume}:{POSTGRES_DATA_DIR}",
                 POSTGRES_IMAGE,
-            ]
+            ],
+            secrets={"POSTGRES_PASSWORD": "shoppw"},
         )
 
         run(

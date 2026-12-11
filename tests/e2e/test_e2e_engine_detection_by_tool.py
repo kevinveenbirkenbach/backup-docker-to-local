@@ -22,6 +22,7 @@ from .helpers import (
     backup_run,
     cleanup_docker,
     create_minimal_compose_dir,
+    docker_run,
     dump_text,
     dumps_in,
     ensure_empty_dir,
@@ -65,15 +66,10 @@ class TestE2EEngineDetectionByTool(unittest.TestCase):
         run(["docker", "volume", "create", cls.engine_volume])
         run(["docker", "volume", "create", cls.impostor_volume])
 
-        run(
+        docker_run(
             [
-                "docker",
-                "run",
-                "-d",
                 "--name",
                 cls.engine_container,
-                "-e",
-                "POSTGRES_PASSWORD=pgpw",
                 "-e",
                 "POSTGRES_DB=appdb",
                 "-e",
@@ -81,7 +77,8 @@ class TestE2EEngineDetectionByTool(unittest.TestCase):
                 "-v",
                 f"{cls.engine_volume}:{POSTGRES_DATA_DIR}",
                 cls.engine_image,
-            ]
+            ],
+            secrets={"POSTGRES_PASSWORD": "pgpw"},
         )
         wait_for_postgres(cls.engine_container, user="postgres", timeout_s=90)
         run(

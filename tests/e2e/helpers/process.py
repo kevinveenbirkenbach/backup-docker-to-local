@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 import time
 import uuid
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
 
 
 def run(
@@ -12,26 +17,27 @@ def run(
     *,
     capture: bool = True,
     check: bool = True,
-    cwd: str | None = None,
     stdin_text: str | None = None,
+    env: Mapping[str, str] | None = None,
 ) -> subprocess.CompletedProcess:
     """
     Args:
         cmd: argv, the program first.
         capture: keep stdout and stderr on the result.
         check: raise on a non-zero exit.
-        cwd: working directory.
         stdin_text: text fed to the command's stdin, e.g. a password for
             ``--db-password-stdin``.
+        env: variables added to the child's environment, for a password that
+            ``docker run/exec -e NAME`` forwards without it entering the argv.
     """
     try:
         return subprocess.run(
             cmd,
             check=check,
-            cwd=cwd,
             text=True,
             capture_output=capture,
             input=stdin_text,
+            env=None if env is None else {**os.environ, **env},
         )
     except subprocess.CalledProcessError as e:
         # Print captured output so failing E2E tests are "live" / debuggable in CI logs
@@ -48,6 +54,56 @@ def sh(
     cmd: str, *, capture: bool = True, check: bool = True
 ) -> subprocess.CompletedProcess:
     return run(["sh", "-lc", cmd], capture=capture, check=check)
+
+
+def _forward(secrets: Mapping[str, str]) -> list[str]:
+    return [arg for name in secrets for arg in ("-e", name)]
+
+
+def docker_run(
+    args: list[str], *, secrets: Mapping[str, str]
+) -> subprocess.CompletedProcess:
+    """
+    Args:
+        args: the ``docker run -d`` arguments, the image among them.
+        secrets: variables the container gets by name, their values only in
+            the docker CLI's environment, never in its argv.
+    """
+    return run(["docker", "run", "-d", *_forward(secrets), *args], env=secrets)
+
+
+def docker_exec(
+    container: str,
+    script: str,
+    *,
+    secrets: Mapping[str, str],
+    check: bool,
+    stdin_text: str | None = None,
+) -> subprocess.CompletedProcess:
+    """
+    Args:
+        container: the container to run *script* in.
+        script: the ``sh -lc`` command line, free of any password.
+        secrets: variables the command gets by name, e.g. ``MYSQL_PWD``.
+        check: raise on a non-zero exit.
+        stdin_text: text fed to the command's stdin; keeps stdin open.
+    """
+    interactive = [] if stdin_text is None else ["-i"]
+    return run(
+        [
+            "docker",
+            "exec",
+            *interactive,
+            *_forward(secrets),
+            container,
+            "sh",
+            "-lc",
+            script,
+        ],
+        check=check,
+        stdin_text=stdin_text,
+        env=secrets,
+    )
 
 
 def unique(prefix: str) -> str:
@@ -117,19 +173,10 @@ def wait_for_mariadb(
     """
     deadline = time.time() + timeout_s
     while time.time() < deadline:
-        p = run(
-            [
-                "docker",
-                "exec",
-                container,
-                "sh",
-                "-lc",
-                (
-                    f"mariadb -uroot -p{root_password} --protocol=socket "
-                    '-N -e "SELECT @@skip_networking;"'
-                ),
-            ],
-            capture=True,
+        p = docker_exec(
+            container,
+            'mariadb -uroot --protocol=socket -N -e "SELECT @@skip_networking;"',
+            secrets={"MYSQL_PWD": root_password},
             check=False,
         )
         if p.returncode == 0 and p.stdout.strip() == "0":
@@ -151,16 +198,10 @@ def wait_for_mariadb_sql(
     """
     deadline = time.time() + timeout_s
     while time.time() < deadline:
-        p = run(
-            [
-                "docker",
-                "exec",
-                container,
-                "sh",
-                "-lc",
-                f'mariadb -h 127.0.0.1 -u{user} -p{password} -e "SELECT 1;"',
-            ],
-            capture=True,
+        p = docker_exec(
+            container,
+            f'mariadb -h 127.0.0.1 -u{user} -e "SELECT 1;"',
+            secrets={"MYSQL_PWD": password},
             check=False,
         )
         if p.returncode == 0:

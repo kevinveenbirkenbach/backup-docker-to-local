@@ -9,6 +9,7 @@ from .helpers import (
     backup_path,
     cleanup_docker,
     create_minimal_compose_dir,
+    docker_run,
     ensure_empty_dir,
     latest_version_dir,
     require_docker,
@@ -64,19 +65,15 @@ class TestE2EOnlySqlMixedRun(unittest.TestCase):
         cls.pg_db = "testdb"
         cls.pg_user = "postgres"
 
-        run(
+        docker_run(
             [
-                "docker",
-                "run",
-                "-d",
                 "--name",
                 cls.pg_container,
-                "-e",
-                f"POSTGRES_PASSWORD={cls.pg_password}",
                 "-v",
                 f"{cls.db_volume}:{POSTGRES_DATA_DIR}",
                 POSTGRES_IMAGE,
-            ]
+            ],
+            secrets={"POSTGRES_PASSWORD": cls.pg_password},
         )
         wait_for_postgres(cls.pg_container, user="postgres", timeout_s=90)
 
