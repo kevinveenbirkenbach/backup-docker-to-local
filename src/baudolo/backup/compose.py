@@ -5,15 +5,20 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING
+
+from .docker import starting_containers
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
 RESTART_PENDING = ".baudolo-hard-restart-pending"
 RESTART_LOCK = ".baudolo-hard-restart.lock"
+STARTUP_LIMIT_SECONDS = 300
+STARTUP_POLL_SECONDS = 5
 
 
 def _build_compose_cmd(project_dir: str, passthrough: list[str]) -> list[str]:
@@ -206,6 +211,26 @@ def _clear_pending(pending: Path) -> None:
         print(f"cannot remove the pending mark {pending}: {error}", flush=True)
 
 
+def wait_for_startup(dir_path: str) -> None:
+    """
+    Args:
+        dir_path: the compose project directory. Its containers get up to
+            STARTUP_LIMIT_SECONDS to finish starting, because `compose down`
+            in the middle of it can leave their data half-written.
+    """
+    project_dir = str(Path(dir_path).resolve())
+    deadline = time.monotonic() + STARTUP_LIMIT_SECONDS
+    while starting := starting_containers(project_dir):
+        if time.monotonic() >= deadline:
+            print(
+                f"WARNING: still starting after {STARTUP_LIMIT_SECONDS} s: "
+                f"{' '.join(starting)}. The hard restart goes on.",
+                flush=True,
+            )
+            return
+        time.sleep(STARTUP_POLL_SECONDS)
+
+
 def hard_restart_docker_services(dir_path: str) -> bool:
     """Run `down` and `up -d` for a project under its lock and pending mark.
 
@@ -273,6 +298,7 @@ def handle_docker_compose_services(
 
         if name in hard_restart_required:
             print(f"{name}: hard restart required.", flush=True)
+            wait_for_startup(dir_path)
             if not hard_restart_docker_services(dir_path):
                 skipped.append(name)
         else:

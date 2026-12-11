@@ -305,6 +305,7 @@ class TestHardRestartMarksItsOwnRun(unittest.TestCase):
                 mock.patch.object(compose.shutil, "which", return_value=COMPOSE),
                 mock.patch.object(compose.subprocess, "run", new=fake_run),
                 mock.patch.object(compose.os, "open", new=refuse_mailu),
+                mock.patch.object(compose, "wait_for_startup"),
                 redirect_stdout(io.StringIO()),
                 redirect_stderr(io.StringIO()),
             ):
@@ -332,6 +333,7 @@ class TestHardRestartMarksItsOwnRun(unittest.TestCase):
                 mock.patch.object(
                     compose.Path, "unlink", side_effect=PermissionError("read-only")
                 ),
+                mock.patch.object(compose, "wait_for_startup"),
                 redirect_stdout(io.StringIO()),
             ):
                 compose.handle_docker_compose_services(td, ["mailu", "stalwart"])
@@ -345,6 +347,58 @@ class TestHardRestartMarksItsOwnRun(unittest.TestCase):
                 ("stalwart", "up"),
             ],
         )
+
+
+class TestHardRestartWaitsForStartup(unittest.TestCase):
+    def wait(self, starting: list[list[str]], clock: list[float]) -> tuple[int, str]:
+        out = io.StringIO()
+        with (
+            mock.patch.object(compose, "starting_containers", side_effect=starting),
+            mock.patch.object(compose.time, "monotonic", side_effect=clock),
+            mock.patch.object(compose.time, "sleep") as sleep,
+            redirect_stdout(out),
+        ):
+            compose.wait_for_startup("/compose/mailu")
+        return sleep.call_count, out.getvalue()
+
+    def test_a_started_project_is_not_waited_for(self) -> None:
+        self.assertEqual(self.wait([[]], [0]), (0, ""))
+
+    def test_it_waits_until_every_container_has_started(self) -> None:
+        sleeps, out = self.wait([["web", "db"], ["web"], []], [0, 1, 2])
+        self.assertEqual(sleeps, 2)
+        self.assertEqual(out, "")
+
+    def test_a_container_that_never_starts_does_not_block_the_run(self) -> None:
+        sleeps, out = self.wait(
+            [["web"], ["web"]], [0, 1, compose.STARTUP_LIMIT_SECONDS]
+        )
+        self.assertEqual(sleeps, 1)
+        self.assertIn("still starting", out)
+        self.assertIn("web", out)
+
+    def test_only_a_hard_restarted_project_is_waited_for_and_first(self) -> None:
+        seen: list[tuple[str, str]] = []
+
+        def restart(dir_path: str) -> bool:
+            seen.append(("restart", Path(dir_path).name))
+            return True
+
+        with tempfile.TemporaryDirectory() as td:
+            setup_compose_dir(Path(td), "mailu")
+            setup_compose_dir(Path(td), "wiki")
+            with (
+                mock.patch.object(
+                    compose,
+                    "wait_for_startup",
+                    side_effect=lambda path: seen.append(("wait", Path(path).name)),
+                ),
+                mock.patch.object(compose, "hard_restart_docker_services", restart),
+                redirect_stdout(io.StringIO()),
+            ):
+                compose.handle_docker_compose_services(td, ["mailu"])
+
+        self.assertEqual(seen, [("wait", "mailu"), ("restart", "mailu")])
 
 
 def drive(kept: list[str], skipped: list[str]) -> tuple[list[tuple], int, str]:
