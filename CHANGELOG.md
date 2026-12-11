@@ -1,5 +1,21 @@
 # Changelog
 
+## [8.0.3] - 2026-12-11
+
+Changed:
+
+- CI: every pull request runs the tests and the Quality check
+- CI: a branch without a pull request runs no tests
+- Security: *SECURITY.md* says how to report a vulnerability
+
+Fixed:
+
+- CI: the ZFS check no longer stops the tests before they start
+
+Contributors:
+
+- [Kevin Veen-Birkenbach](https://veen.world): CI, security policy
+
 ## [8.0.2] - 2026-12-10
 
 Changed:
