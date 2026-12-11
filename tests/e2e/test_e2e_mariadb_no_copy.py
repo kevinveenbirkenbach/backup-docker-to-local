@@ -9,10 +9,10 @@ from .helpers import (
     create_minimal_compose_dir,
     docker_exec,
     docker_run,
-    drop_and_restore_mariadb,
     ensure_empty_dir,
-    latest_version_dir,
     require_docker,
+    restore_latest_mariadb,
+    restored_mariadb_value,
     run,
     unique,
     wait_for_mariadb,
@@ -96,8 +96,7 @@ class TestE2EMariaDBNoCopy(unittest.TestCase):
             only_sql=True,
         )
 
-        cls.hash, cls.version = latest_version_dir(cls.backups_dir, cls.repo_name)
-        drop_and_restore_mariadb(cls)
+        restore_latest_mariadb(cls)
 
     @classmethod
     def tearDownClass(cls) -> None:
@@ -111,13 +110,4 @@ class TestE2EMariaDBNoCopy(unittest.TestCase):
         self.assertFalse(p.exists(), f"Did not expect files backup dir at: {p}")
 
     def test_data_restored(self) -> None:
-        p = docker_exec(
-            self.db_container,
-            (
-                f"mariadb -h 127.0.0.1 -u{self.db_user} "
-                f'-N -e "SELECT v FROM {self.db_name}.t WHERE id=1;"'
-            ),
-            secrets={"MYSQL_PWD": self.db_password},
-            check=True,
-        )
-        self.assertEqual((p.stdout or "").strip(), "ok")
+        self.assertEqual(restored_mariadb_value(self), "ok")
