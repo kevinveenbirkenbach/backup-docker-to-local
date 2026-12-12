@@ -1,0 +1,58 @@
+name: Rebuild stable image
+
+on:
+  schedule:
+    - cron: "23 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rebuild-image
+  cancel-in-progress: false
+
+env:
+  IMAGE_NAME: baudolo
+  REGISTRY: ghcr.io
+  IMAGE_REPO: ${{ github.repository }}
+
+jobs:
+  rebuild:
+    name: Rebuild, test and push the stable image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+
+    steps:
+      - name: Checkout the CI scripts of the default branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Checkout the stable release
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: stable
+          path: release
+          persist-credentials: false
+
+      - name: Provide zfs so the snapshot suite covers every filesystem
+        run: .github/scripts/provide-zfs.sh
+
+      - name: Build the stable release on a fresh runner and run all tests
+        env:
+          E2E_REQUIRE_FILESYSTEMS: "btrfs ext4 zfs"
+        run: make -C release test
+
+      - name: Login to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Push the rebuilt image as stable
+        run: .github/scripts/push-stable-image.sh

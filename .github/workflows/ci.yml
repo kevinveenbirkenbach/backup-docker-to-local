@@ -36,11 +36,7 @@ jobs:
           docker info
 
       - name: Provide zfs so the snapshot suite covers every filesystem
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends zfsutils-linux
-          sudo modprobe zfs
-          sudo zpool version
+        run: .github/scripts/provide-zfs.sh
 
       - name: Run all tests via Makefile
         env:
