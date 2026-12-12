@@ -8,6 +8,7 @@ from .helpers import (
     backup_path,
     cleanup_docker,
     create_minimal_compose_dir,
+    docker_run,
     dump_text,
     ensure_empty_dir,
     latest_version_dir,
@@ -61,19 +62,15 @@ class TestE2ESeedStarAndDbEntriesBackupPostgres(unittest.TestCase):
         cls.pg_password = "postgres"
         cls.pg_user = "postgres"
 
-        run(
+        docker_run(
             [
-                "docker",
-                "run",
-                "-d",
                 "--name",
                 cls.pg_container,
-                "-e",
-                f"POSTGRES_PASSWORD={cls.pg_password}",
                 "-v",
                 f"{cls.db_volume}:{POSTGRES_DATA_DIR}",
                 POSTGRES_IMAGE,
-            ]
+            ],
+            secrets={"POSTGRES_PASSWORD": cls.pg_password},
         )
         wait_for_postgres(cls.pg_container, user="postgres", timeout_s=90)
 
@@ -144,8 +141,9 @@ class TestE2ESeedStarAndDbEntriesBackupPostgres(unittest.TestCase):
                 instance,
                 "*",
                 cls.pg_user,
-                cls.pg_password,
-            ]
+                "--password-stdin",
+            ],
+            stdin_text=cls.pg_password,
         )
 
         # Seed concrete DB entry (pg_dump)
@@ -156,8 +154,9 @@ class TestE2ESeedStarAndDbEntriesBackupPostgres(unittest.TestCase):
                 instance,
                 cls.pg_db1,
                 cls.pg_user,
-                cls.pg_password,
-            ]
+                "--password-stdin",
+            ],
+            stdin_text=cls.pg_password,
         )
 
         cmd = [

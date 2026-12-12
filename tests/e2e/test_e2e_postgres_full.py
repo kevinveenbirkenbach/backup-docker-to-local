@@ -9,6 +9,7 @@ from .helpers import (
     backup_run,
     cleanup_docker,
     create_minimal_compose_dir,
+    docker_run,
     dump_text,
     ensure_empty_dir,
     latest_version_dir,
@@ -37,15 +38,10 @@ class TestE2EPostgresFull(unittest.TestCase):
 
         run(["docker", "volume", "create", cls.pg_volume])
 
-        run(
+        docker_run(
             [
-                "docker",
-                "run",
-                "-d",
                 "--name",
                 cls.pg_container,
-                "-e",
-                "POSTGRES_PASSWORD=pgpw",
                 "-e",
                 "POSTGRES_DB=appdb",
                 "-e",
@@ -53,7 +49,8 @@ class TestE2EPostgresFull(unittest.TestCase):
                 "-v",
                 f"{cls.pg_volume}:{POSTGRES_DATA_DIR}",
                 POSTGRES_IMAGE,
-            ]
+            ],
+            secrets={"POSTGRES_PASSWORD": "pgpw"},
         )
         wait_for_postgres(cls.pg_container, user="postgres", timeout_s=90)
 

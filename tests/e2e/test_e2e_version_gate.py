@@ -21,6 +21,8 @@ from .helpers import (
     backup_run,
     cleanup_docker,
     create_minimal_compose_dir,
+    docker_exec,
+    docker_run,
     dump_text,
     ensure_empty_dir,
     latest_version_dir,
@@ -164,19 +166,15 @@ class TestE2EPostgresVersionGate(GateCase, unittest.TestCase):
         cls.db_password = "pgpw"
 
         run(["docker", "volume", "create", cls.volume])
-        run(
+        docker_run(
             [
-                "docker",
-                "run",
-                "-d",
                 "--name",
                 cls.container,
-                "-e",
-                f"POSTGRES_PASSWORD={cls.db_password}",
                 "-v",
                 f"{cls.volume}:{POSTGRES_DATA_DIR}",
                 POSTGRES_IMAGE,
-            ]
+            ],
+            secrets={"POSTGRES_PASSWORD": cls.db_password},
         )
         wait_for_postgres(cls.container, user=cls.db_user)
         cls.sql("postgres", f"CREATE DATABASE {cls.db_name}")
@@ -226,25 +224,22 @@ class TestE2EMariadbVersionGate(GateCase, unittest.TestCase):
         cls.db_password = "testpw"
 
         run(["docker", "volume", "create", cls.volume])
-        run(
+        docker_run(
             [
-                "docker",
-                "run",
-                "-d",
                 "--name",
                 cls.container,
-                "-e",
-                "MARIADB_ROOT_PASSWORD=rootpw",
                 "-e",
                 f"MARIADB_DATABASE={cls.db_name}",
                 "-e",
                 f"MARIADB_USER={cls.db_user}",
-                "-e",
-                f"MARIADB_PASSWORD={cls.db_password}",
                 "-v",
                 f"{cls.volume}:{MARIADB_DATA_DIR}",
                 MARIADB_IMAGE,
-            ]
+            ],
+            secrets={
+                "MARIADB_ROOT_PASSWORD": "rootpw",
+                "MARIADB_PASSWORD": cls.db_password,
+            },
         )
         wait_for_mariadb(cls.container, root_password="rootpw", timeout_s=90)
         wait_for_mariadb_sql(
@@ -262,18 +257,10 @@ class TestE2EMariadbVersionGate(GateCase, unittest.TestCase):
 
     @classmethod
     def sql(cls, statement: str) -> str:
-        p = run(
-            [
-                "docker",
-                "exec",
-                cls.container,
-                "sh",
-                "-lc",
-                (
-                    f"mariadb -h 127.0.0.1 -u{cls.db_user} -p{cls.db_password} "
-                    f'-N -B -e "{statement}"'
-                ),
-            ],
+        p = docker_exec(
+            cls.container,
+            f'mariadb -h 127.0.0.1 -u{cls.db_user} -N -B -e "{statement}"',
+            secrets={"MYSQL_PWD": cls.db_password},
             check=False,
         )
         return (p.stdout or "").strip()

@@ -34,6 +34,8 @@ from .helpers import (
     MARIADB_DATA_DIR,
     MARIADB_IMAGE,
     cleanup_docker,
+    docker_exec,
+    docker_run,
     dump_text,
     require_docker,
     run,
@@ -63,19 +65,15 @@ class TestE2EMariaDBAnonymousPreemption(unittest.TestCase):
         # Boot WITHOUT MARIADB_USER/MARIADB_PASSWORD/MARIADB_DATABASE so the
         # entrypoint does not auto-create '<u>'@'%'. We provision the user
         # explicitly below to mirror the SQL path used by svc-db-mariadb.
-        run(
+        docker_run(
             [
-                "docker",
-                "run",
-                "-d",
                 "--name",
                 cls.db_container,
-                "-e",
-                f"MARIADB_ROOT_PASSWORD={cls.root_password}",
                 "-v",
                 f"{cls.db_volume}:{MARIADB_DATA_DIR}",
                 MARIADB_IMAGE,
-            ]
+            ],
+            secrets={"MARIADB_ROOT_PASSWORD": cls.root_password},
         )
 
         wait_for_mariadb(
@@ -94,18 +92,12 @@ class TestE2EMariaDBAnonymousPreemption(unittest.TestCase):
             f"CREATE TABLE {cls.db_name}.t (id INT PRIMARY KEY, v VARCHAR(50));"
             f"INSERT INTO {cls.db_name}.t VALUES (1,'ok');"
         )
-        run(
-            [
-                "docker",
-                "exec",
-                cls.db_container,
-                "sh",
-                "-lc",
-                (
-                    f"mariadb -uroot -p{cls.root_password} --protocol=socket "
-                    f'-e "{bootstrap_sql}"'
-                ),
-            ]
+        docker_exec(
+            cls.db_container,
+            "mariadb -uroot --protocol=socket",
+            secrets={"MYSQL_PWD": cls.root_password},
+            check=True,
+            stdin_text=bootstrap_sql,
         )
 
         # Sanity: '<u>' can log in over TCP (matches '%'). If THIS fails,
@@ -124,16 +116,10 @@ class TestE2EMariaDBAnonymousPreemption(unittest.TestCase):
         # the MariaDB auth semantics changed or the anonymous-user setup did
         # not take effect — in both cases the positive test below loses its
         # ability to discriminate "fix works" vs "bug never reproduced".
-        p = run(
-            [
-                "docker",
-                "exec",
-                self.db_container,
-                "sh",
-                "-lc",
-                f"mariadb-dump -u{self.db_user} -p{self.db_password} {self.db_name}",
-            ],
-            capture=True,
+        p = docker_exec(
+            self.db_container,
+            f"mariadb-dump -u{self.db_user} {self.db_name}",
+            secrets={"MYSQL_PWD": self.db_password},
             check=False,
         )
         self.assertNotEqual(p.returncode, 0, "socket-based dump unexpectedly succeeded")

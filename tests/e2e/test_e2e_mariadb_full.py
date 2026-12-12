@@ -9,10 +9,13 @@ from .helpers import (
     backup_run,
     cleanup_docker,
     create_minimal_compose_dir,
+    docker_exec,
+    docker_run,
     dump_text,
     ensure_empty_dir,
-    latest_version_dir,
     require_docker,
+    restore_latest_mariadb,
+    restored_mariadb_value,
     run,
     unique,
     wait_for_mariadb,
@@ -44,25 +47,22 @@ class TestE2EMariaDBFull(unittest.TestCase):
         run(["docker", "volume", "create", cls.db_volume])
 
         # Start MariaDB with a dedicated TCP-capable user for tests.
-        run(
+        docker_run(
             [
-                "docker",
-                "run",
-                "-d",
                 "--name",
                 cls.db_container,
-                "-e",
-                f"MARIADB_ROOT_PASSWORD={cls.root_password}",
                 "-e",
                 f"MARIADB_DATABASE={cls.db_name}",
                 "-e",
                 f"MARIADB_USER={cls.db_user}",
-                "-e",
-                f"MARIADB_PASSWORD={cls.db_password}",
                 "-v",
                 f"{cls.db_volume}:{MARIADB_DATA_DIR}",
                 MARIADB_IMAGE,
-            ]
+            ],
+            secrets={
+                "MARIADB_ROOT_PASSWORD": cls.root_password,
+                "MARIADB_PASSWORD": cls.db_password,
+            },
         )
 
         # Liveness + actual SQL login readiness (TCP)
@@ -73,19 +73,15 @@ class TestE2EMariaDBFull(unittest.TestCase):
             cls.db_container, user=cls.db_user, password=cls.db_password, timeout_s=90
         )
 
-        run(
-            [
-                "docker",
-                "exec",
-                cls.db_container,
-                "sh",
-                "-lc",
-                (
-                    f"mariadb -h 127.0.0.1 -u{cls.db_user} -p{cls.db_password} "
-                    f'-e "CREATE TABLE {cls.db_name}.t (id INT PRIMARY KEY, v VARCHAR(50)); '
-                    f"INSERT INTO {cls.db_name}.t VALUES (1,'ok');\""
-                ),
-            ]
+        docker_exec(
+            cls.db_container,
+            (
+                f"mariadb -h 127.0.0.1 -u{cls.db_user} "
+                f'-e "CREATE TABLE {cls.db_name}.t (id INT PRIMARY KEY, v VARCHAR(50)); '
+                f"INSERT INTO {cls.db_name}.t VALUES (1,'ok');\""
+            ),
+            secrets={"MYSQL_PWD": cls.db_password},
+            check=True,
         )
 
         cls.databases_csv = f"/tmp/{cls.prefix}/databases.csv"
@@ -105,46 +101,7 @@ class TestE2EMariaDBFull(unittest.TestCase):
             images_no_stop_required=[MARIADB_IMAGE],
         )
 
-        cls.hash, cls.version = latest_version_dir(cls.backups_dir, cls.repo_name)
-
-        # Wipe DB via the dedicated user (TCP)
-        run(
-            [
-                "docker",
-                "exec",
-                cls.db_container,
-                "sh",
-                "-lc",
-                (
-                    f"mariadb -h 127.0.0.1 -u{cls.db_user} -p{cls.db_password} "
-                    f'-e "DROP TABLE {cls.db_name}.t;"'
-                ),
-            ]
-        )
-
-        # Restore DB (uses baudolo-restore which execs mysql/mariadb inside the container)
-        run(
-            [
-                "baudolo-restore",
-                "mariadb",
-                cls.db_volume,
-                cls.hash,
-                cls.version,
-                "--backups-dir",
-                cls.backups_dir,
-                "--repo-name",
-                cls.repo_name,
-                "--container",
-                cls.db_container,
-                "--db-name",
-                cls.db_name,
-                "--db-user",
-                cls.db_user,
-                "--db-password-stdin",
-                "--empty",
-            ],
-            stdin_text=cls.db_password,
-        )
+        restore_latest_mariadb(cls)
 
     @classmethod
     def tearDownClass(cls) -> None:
@@ -160,17 +117,4 @@ class TestE2EMariaDBFull(unittest.TestCase):
         self.assertIn("INSERT INTO", dump_text(p))
 
     def test_data_restored(self) -> None:
-        p = run(
-            [
-                "docker",
-                "exec",
-                self.db_container,
-                "sh",
-                "-lc",
-                (
-                    f"mariadb -h 127.0.0.1 -u{self.db_user} -p{self.db_password} "
-                    f'-N -e "SELECT v FROM {self.db_name}.t WHERE id=1;"'
-                ),
-            ]
-        )
-        self.assertEqual((p.stdout or "").strip(), "ok")
+        self.assertEqual(restored_mariadb_value(self), "ok")
