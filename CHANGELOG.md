@@ -1,5 +1,21 @@
 # Changelog
 
+## [8.0.4] - 2026-12-12
+
+Changed:
+
+- Image: the Python base image is pinned by digest
+- Tests: a fuzz test checks the *databases.csv* reader
+- Tests: database passwords no longer appear in docker arguments
+
+Fixed:
+
+- Backup: a hard restart waits until its containers finished starting
+
+Contributors:
+
+- [Kevin Veen-Birkenbach](https://veen.world): backup fix, image, tests
+
 ## [8.0.3] - 2026-12-11
 
 Changed:
