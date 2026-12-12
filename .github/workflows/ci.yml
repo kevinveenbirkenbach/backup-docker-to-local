@@ -65,6 +65,9 @@ jobs:
     permissions:
       contents: write
       packages: write
+    concurrency:
+      group: publish-stable
+      cancel-in-progress: false
 
     steps:
       - name: Checkout (full history for tags)

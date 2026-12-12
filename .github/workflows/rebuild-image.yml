@@ -8,10 +8,6 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: rebuild-image
-  cancel-in-progress: false
-
 env:
   IMAGE_NAME: baudolo
   REGISTRY: ghcr.io
@@ -22,6 +18,9 @@ jobs:
     name: Rebuild, test and push the stable image
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    concurrency:
+      group: publish-stable
+      cancel-in-progress: false
     permissions:
       contents: read
       packages: write
