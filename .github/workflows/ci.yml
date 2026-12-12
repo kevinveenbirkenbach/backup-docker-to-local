@@ -56,13 +56,37 @@ jobs:
           path: artifacts
           if-no-files-found: ignore
 
+  release_base:
+    name: Previous release tag
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      base: ${{ steps.previous.outputs.base }}
+
+    steps:
+      - name: Checkout (full history for tags)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Find the release tag before this one
+        id: previous
+        run: |
+          base="$(git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*' HEAD^)"
+          echo "base=${base}" >> "$GITHUB_OUTPUT"
+
   quality:
-    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
+    needs: [release_base]
+    if: ${{ !cancelled() && (github.event_name == 'pull_request' || github.ref == 'refs/heads/main' || needs.release_base.result == 'success') }}
     uses: infinito-nexus/quality/.github/workflows/quality.yml@51ac36ccacec8a8dc13fcf3c348d53ba7dfabf55 # v1.5.0
+    with:
+      base-ref: ${{ needs.release_base.outputs.base }}
 
   stable_and_publish:
     name: Mark stable + publish image (SemVer tags only)
-    needs: [test]
+    needs: [test, quality]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     if: startsWith(github.ref, 'refs/tags/v')
