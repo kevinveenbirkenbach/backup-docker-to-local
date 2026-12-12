@@ -73,9 +73,7 @@ jobs:
 
       - name: Find the release tag before this one
         id: previous
-        run: |
-          base="$(git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*' HEAD^)"
-          echo "base=${base}" >> "$GITHUB_OUTPUT"
+        run: .github/scripts/previous-release-tag.sh
 
   quality:
     needs: [release_base]
