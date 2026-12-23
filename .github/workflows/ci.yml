@@ -74,7 +74,11 @@ jobs:
   quality:
     needs: [release_base]
     if: ${{ !cancelled() && (github.event_name == 'pull_request' || github.ref == 'refs/heads/main' || needs.release_base.result == 'success') }}
-    uses: infinito-nexus/quality/.github/workflows/quality.yml@51ac36ccacec8a8dc13fcf3c348d53ba7dfabf55 # v1.5.0
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+    uses: infinito-nexus/quality/.github/workflows/quality.yml@89811de3381392567f27a23608263db14bf11558 # v1.7.0
     with:
       base-ref: ${{ needs.release_base.outputs.base }}
 
