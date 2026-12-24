@@ -44,9 +44,9 @@ def create_volume_directory(version_dir: str, volume_name: str) -> str:
 
 
 def discard_volume_directory(volume_dir: str) -> None:
-    """A volume whose backup failed must not sit inside the stamped generation,
-    where the stamp would vouch for a partial dump, and where a later run's
-    ``--link-dest`` would pick it up as the last good copy.
+    """A volume whose backup failed must not sit inside the generation, where a
+    restore would find a partial dump, and where a later run's ``--link-dest``
+    would pick it up as the last good copy.
 
     Args:
         volume_dir: the directory ``create_volume_directory`` returned.

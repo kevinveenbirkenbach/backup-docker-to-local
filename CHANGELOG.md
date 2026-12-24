@@ -1,5 +1,21 @@
 # Changelog
 
+## [8.0.5] - 2026-12-24
+
+Changed:
+
+- Backup: a run that saved no volume leaves its generation without a stamp
+- Image: the stable image is rebuilt every week, never during a release
+- Image: newer Python base image
+
+Fixed:
+
+- Backup: a generation with a failed volume gets no stamp any more
+
+Contributors:
+
+- [Kevin Veen-Birkenbach](https://veen.world): backup fix, image
+
 ## [8.0.4] - 2026-12-12
 
 Changed:

@@ -63,7 +63,10 @@ touches the disk. Generations written before compression hold
   Logical backup namespace (project / stack)
 
 * `<timestamp>`
-  Backup generation (`YYYYMMDDHHMMSS`)
+  Backup generation (`YYYYMMDDHHMMSS`). It carries the `dirval` stamp only when
+  the run backed up at least one volume and none failed. A generation without a
+  stamp is not complete; when the run reached its end, `manifest.json` names the
+  volumes it saved.
 
 * `<volume-name>`
   Docker volume name

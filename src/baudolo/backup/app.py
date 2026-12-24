@@ -30,6 +30,28 @@ from .snapshot import snapshot_source, volume_snapshot
 from .volume import backup_volume, inspect_backing
 
 
+def finish_generation(
+    version_dir: str, outcomes: dict[str, VolumeOutcome], failed: list[str]
+) -> None:
+    """
+    Args:
+        version_dir: the generation directory.
+        outcomes: per volume name, what the run captured of it.
+        failed: names of the volumes whose backup failed.
+    """
+    write_manifest(version_dir, outcomes)
+    if outcomes and not failed:
+        stamp_directory(version_dir)
+        return
+
+    reason = "a volume failed" if failed else "no volume was backed up"
+    print(
+        f"WARNING: {version_dir} gets no stamp, because {reason}.",
+        file=sys.stderr,
+        flush=True,
+    )
+
+
 def main() -> int:
     args = parse_args()
 
@@ -162,8 +184,7 @@ def main() -> int:
             if not args.shutdown:
                 change_containers_status(stoppable, "start")
 
-    write_manifest(version_dir, outcomes)
-    stamp_directory(version_dir)
+    finish_generation(version_dir, outcomes, failed)
     print("Finished volume backups.", flush=True)
 
     print("Handling Docker Compose services...", flush=True)
