@@ -44,12 +44,10 @@ def create_volume_directory(version_dir: str, volume_name: str) -> str:
 
 
 def discard_volume_directory(volume_dir: str) -> None:
-    """A volume whose backup failed must not sit inside the generation, where a
-    restore would find a partial dump, and where a later run's ``--link-dest``
-    would pick it up as the last good copy.
-
+    """
     Args:
-        volume_dir: the directory ``create_volume_directory`` returned.
+        volume_dir: the directory of a volume whose backup failed; neither a
+            restore nor a later ``--link-dest`` may find its partial dump.
     """
     shutil.rmtree(volume_dir)
 

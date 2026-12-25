@@ -5,12 +5,13 @@
 Changed:
 
 - Backup: a run that saved no volume leaves its generation without a stamp
-- Image: the stable image is rebuilt every week, never during a release
+- Image: the stable image is also rebuilt weekly, but not during a release
 - Image: newer Python base image
 
 Fixed:
 
 - Backup: a generation with a failed volume gets no stamp any more
+- Restore: *--empty* also replaces the objects of a second role of the app login
 
 Contributors:
 

@@ -189,6 +189,12 @@ baudolo-restore postgres \
 `--db-password <value>` still works but warns: it is visible in the process
 list.
 
+`--empty` first drops the tables, functions, types and schemas of that database
+that belong to the login or to a role whose rights it inherits. A superuser
+drops only its own objects, so restore an app with the login of that app.
+The backup of a single database holds no owners and no grants: what comes back
+belongs to the login.
+
 ### Restore MariaDB / MySQL
 
 ```bash
