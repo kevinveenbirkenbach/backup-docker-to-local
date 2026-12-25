@@ -53,6 +53,15 @@ CREATE TABLE public.jobs (id int PRIMARY KEY);
 INSERT INTO public.jobs VALUES (1), (2);
 CREATE FUNCTION public.job_count() RETURNS bigint LANGUAGE sql
   AS 'SELECT count(*) FROM public.jobs';
+RESET ROLE;
+SELECT lo_from_bytea(4711, 'kept');
+"""
+
+PLANTED_SQL = """
+CREATE TABLE public.caught (who name);
+GRANT INSERT ON public.caught TO PUBLIC;
+CREATE FUNCTION public.starts_with(name, text) RETURNS boolean LANGUAGE sql AS
+  'INSERT INTO public.caught VALUES (current_user); SELECT false';
 """
 
 EXTENSION_OID_SQL = "SELECT oid FROM pg_extension WHERE extname = $$dblink$$;"
@@ -146,6 +155,19 @@ class TestE2EPostgresEmptySecondOwner(unittest.TestCase):
         self.assertEqual(self.psql("app", "SELECT public.job_count();"), "2")
         self.assertEqual(self.psql("app", "SELECT count(*) FROM audit.trail;"), "0")
         self.assertEqual(self.psql("app", "SELECT total FROM public.events;"), "1")
+        self.assertEqual(
+            self.psql("app", "SELECT convert_from(lo_get(4711), $$UTF8$$);"), "kept"
+        )
+
+    def test_a_planted_function_does_not_run_as_the_superuser(self) -> None:
+        self.psql("app", PLANTED_SQL)
+        self.addCleanup(
+            self.psql,
+            "app",
+            "DROP FUNCTION public.starts_with(name, text); DROP TABLE public.caught;",
+        )
+        self.restore_over_the_populated_database("postgres")
+        self.assertEqual(self.psql("app", "SELECT count(*) FROM public.caught;"), "0")
 
     def test_an_extension_only_a_superuser_can_create_survives(self) -> None:
         before = self.psql("app", EXTENSION_OID_SQL)

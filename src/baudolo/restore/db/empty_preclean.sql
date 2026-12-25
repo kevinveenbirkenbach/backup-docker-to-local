@@ -11,6 +11,7 @@
 -- finds the surviving extension either way. Owning them is not enough to make them
 -- droppable - an extension a role installed itself is owned by that role, so the
 -- owner filter alone lets pgvector's members through.
+SET search_path = '';
 WITH owners AS (
   SELECT r.oid
     FROM pg_roles r JOIN pg_roles login ON login.rolname = current_user
@@ -71,6 +72,10 @@ SELECT format('DROP %s IF EXISTS %s CASCADE',
            WHERE o.dbid = (SELECT oid FROM pg_database WHERE datname = current_database())
              AND o.classid = c.classid AND o.objid = c.objid AND o.deptype = 'o'),
          10::oid) IN (SELECT oid FROM owners)
+UNION ALL
+SELECT format('SELECT pg_catalog.lo_unlink(%s)', oid)
+  FROM pg_largeobject_metadata
+ WHERE lomowner IN (SELECT oid FROM owners)
 UNION ALL
 SELECT format('DROP SCHEMA IF EXISTS %I CASCADE', nspname)
   FROM owned

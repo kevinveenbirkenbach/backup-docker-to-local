@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest import mock
 
 from baudolo.backup import volume as mod
+from baudolo.backup.shell import BackupError
 
 
 class TestBackupVolume(unittest.TestCase):
@@ -62,6 +63,23 @@ class TestBackupVolume(unittest.TestCase):
                     tmp, "demo", str(dest), authoritative=False, source="/src/"
                 )
             self.assertTrue((dest / "files").is_dir())
+
+    def fail(self, returncode: int) -> None:
+        error = BackupError("Output: file has vanished", returncode)
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            mock.patch.object(mod, "execute_shell_command", side_effect=error),
+        ):
+            mod.backup_volume(
+                tmp, "demo", f"{tmp}/gen/demo", authoritative=False, source="/src/"
+            )
+
+    def test_a_file_that_vanished_on_the_way_is_no_failure(self) -> None:
+        self.fail(24)
+
+    def test_a_file_name_does_not_excuse_a_partial_copy(self) -> None:
+        with self.assertRaises(BackupError):
+            self.fail(23)
 
     def test_source_is_required(self) -> None:
         with self.assertRaises(TypeError):

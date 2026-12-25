@@ -9,6 +9,8 @@ from baudolo.generation import FILES_DIR
 
 from .shell import BackupError, execute_shell_command
 
+RSYNC_VANISHED = 24
+
 
 @dataclass(frozen=True)
 class Backing:
@@ -85,7 +87,7 @@ def backup_volume(
     try:
         execute_shell_command(cmd)
     except BackupError as e:
-        if "file has vanished" in str(e):
+        if e.returncode == RSYNC_VANISHED:
             print(
                 "Warning: Some files vanished before transfer. Continuing.", flush=True
             )

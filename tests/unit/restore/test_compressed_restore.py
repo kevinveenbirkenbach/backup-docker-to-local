@@ -136,7 +136,7 @@ class TestReplayFeedsSql(DumpCase):
                     empty=False,
                     check_version=False,
                 )
-                self.assertEqual(fed, [SQL])
+                self.assertEqual(fed[1:], [SQL])
 
     def test_mariadb_streams_decompressed_sql(self):
         fed = []
@@ -216,7 +216,10 @@ class TestCorruptionStopsBeforeDestroying(DumpCase):
                 empty=True,
                 check_version=False,
             )
-        exec_.assert_not_called()
+        read_only = pg_mod._OWNED_SCHEMAS_SQL.read_bytes()
+        self.assertEqual(
+            [c.kwargs["stdin"] for c in exec_.mock_calls if c.args], [read_only]
+        )
 
     def test_mariadb_drops_nothing_on_a_truncated_dump(self):
         with (

@@ -3,8 +3,9 @@ import unittest
 from baudolo.restore.db.postgres import filter_superuser_only_lines
 
 
-def _filter(raw: bytes) -> bytes:
-    return b"".join(filter_superuser_only_lines(raw.splitlines(keepends=True)))
+def _filter(raw: bytes, *owned: bytes) -> bytes:
+    lines = raw.splitlines(keepends=True)
+    return b"".join(filter_superuser_only_lines(lines, frozenset(owned)))
 
 
 class TestFilterSuperuserOnlyLines(unittest.TestCase):
@@ -53,14 +54,36 @@ class TestFilterSuperuserOnlyLines(unittest.TestCase):
     def test_a_schema_that_survived_the_preclean_is_no_error(self) -> None:
         body = (
             b"CREATE FUNCTION public.f() RETURNS void LANGUAGE sql AS $$\n"
-            b"CREATE SCHEMA tenant;\n"
+            b"-- Name: ext; Type: SCHEMA; Schema: -; Owner: -\n"
+            b"CREATE SCHEMA ext;\n"
             b"$$;\n"
         )
-        header = b"--\n-- Name: ext; Type: SCHEMA; Schema: -; Owner: -\n--\n\n"
         self.assertEqual(
-            _filter(header + b"CREATE SCHEMA ext;\n" + body),
-            header + b"CREATE SCHEMA IF NOT EXISTS ext;\n" + body,
+            _filter(b"CREATE SCHEMA ext;\n" + body, b"CREATE SCHEMA ext;"),
+            b"CREATE SCHEMA IF NOT EXISTS ext;\n" + body,
         )
+
+    def test_a_schema_of_another_role_still_stops_the_replay(self) -> None:
+        raw = b"CREATE SCHEMA other;\n"
+        self.assertEqual(_filter(raw, b"CREATE SCHEMA ext;"), raw)
+
+    def test_text_in_a_literal_or_a_body_is_never_dropped(self) -> None:
+        raw = (
+            b"COMMENT ON TABLE t IS 'it''s $$ \n"
+            b"ALTER DEFAULT PRIVILEGES x';\n"
+            b"CREATE FUNCTION f() RETURNS text LANGUAGE sql AS $_$\n"
+            b"COMMENT ON EXTENSION a$_$;\n"
+            b'CREATE VIEW "v\nCOMMENT ON EXTENSION b" AS SELECT 1;\n'
+        )
+        self.assertEqual(_filter(raw), raw)
+
+    def test_a_dropped_statement_goes_with_all_its_lines(self) -> None:
+        raw = b"COMMENT ON EXTENSION a IS 'one\ntwo';\nSELECT 1;\n"
+        self.assertEqual(_filter(raw), b"SELECT 1;\n")
+
+    def test_a_table_name_with_a_newline_does_not_hide_its_data(self) -> None:
+        raw = b'COPY public."a\nb" (v) FROM stdin;\nCOMMENT ON EXTENSION is data\n\\.\n'
+        self.assertEqual(_filter(raw), raw)
 
     def test_everything_else_passes_through_verbatim(self) -> None:
         raw = (

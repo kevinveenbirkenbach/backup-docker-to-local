@@ -10,6 +10,7 @@ from baudolo.restore.run import docker_exec, docker_exec_sh, docker_exec_stream
 from .version import guard
 
 _NO_CLIENT = "ERROR: neither 'mariadb' nor 'mysql' found in container."
+_CHARSET = "--default-character-set=utf8mb4"
 
 
 def _pick_client(container: str) -> str:
@@ -45,11 +46,16 @@ def _drop_tables(
         user: the login that drops.
         db_name: the database, checked by validate_database.
         docker_env: holds the password of the login.
+
+    Raises:
+        ValueError: a table name holds a backslash, which an old client may
+            read as the start of one of its own commands.
     """
     listed = docker_exec(
         container,
         [
             client,
+            _CHARSET,
             "-u",
             user,
             "-N",
@@ -65,6 +71,11 @@ def _drop_tables(
     ]
     if not tables:
         return
+    if any("\\" in name for name in tables):
+        raise ValueError(
+            f"database '{db_name}' has a table with a backslash in its name, "
+            "drop it by hand before a restore with --empty"
+        )
     # SET FOREIGN_KEY_CHECKS is session-scoped, so it must share one
     # client session with the DROPs or FK constraints still fire.
     drops = " ".join(f"DROP TABLE IF EXISTS `{db_name}`.`{name}`;" for name in tables)
@@ -72,6 +83,7 @@ def _drop_tables(
         container,
         [
             client,
+            _CHARSET,
             "-u",
             user,
             "-e",

@@ -86,6 +86,12 @@ class TestClusterReplay(unittest.TestCase):
             "the ALTER re-applies the superuser's attributes and password",
         )
 
+    def test_a_literal_that_names_the_connecting_role_is_kept(self) -> None:
+        dump = [b"COMMENT ON ROLE app IS '\n", b"CREATE ROLE postgres;\n", b"';\n"]
+        self.assertEqual(
+            list(cluster_mod.filter_own_role_creation(dump, "postgres")), dump
+        )
+
     def test_a_quoted_connecting_role_is_matched_too(self) -> None:
         kept = list(
             cluster_mod.filter_own_role_creation(

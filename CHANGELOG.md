@@ -15,7 +15,12 @@ Fixed:
 - Restore: *--empty* also replaces aggregates, operators and range types
 - Restore: *--empty* keeps a schema that hosts an extension, and the extension
 - Restore: *--empty* quotes the table names of a MariaDB database
+- Restore: *--empty* stops at a MariaDB table with a backslash in its name
 - Restore: the version check no longer needs a database named after the login
+- Restore: *--empty* also replaces large objects
+- Restore: *--empty* works with a fixed search path and character set
+- Restore: text inside a dump is no longer taken for a statement of the dump
+- Backup: a copy that rsync could only make in part counts as failed
 
 Contributors:
 

@@ -88,6 +88,11 @@ class TestDumpVersion(unittest.TestCase):
         with self.assertRaises(ver.VersionMismatchError):
             ver.dump_version(path, "postgres")
 
+    def test_a_setting_of_a_role_is_no_version_header(self) -> None:
+        setting = "ALTER ROLE a SET x.y TO '\n-- Dumped from database version 9.6\n';\n"
+        path = dump_file(setting + POSTGRES_HEADER)
+        self.assertEqual(ver.dump_version(path, "postgres"), "17.11")
+
     def test_a_dump_without_a_version_header_is_refused(self) -> None:
         path = dump_file("CREATE TABLE t (id int);\n")
         with self.assertRaises(ver.VersionMismatchError):
@@ -215,7 +220,7 @@ class TestGateStopsBeforeDestroying(unittest.TestCase):
                 sql_path=path,
                 empty=False,
             )
-        replay.assert_called_once()
+        self.assertIn("--single-transaction", replay.call_args.args[1])
 
     def test_the_escape_hatch_asks_the_engine_nothing(self) -> None:
         path = dump_file("CREATE TABLE t (id int);\n")

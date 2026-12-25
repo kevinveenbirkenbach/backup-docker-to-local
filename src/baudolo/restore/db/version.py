@@ -23,11 +23,13 @@ with the cluster banner and the roles section, and the first
 
 from __future__ import annotations
 
-import io
 import re
+from itertools import islice
 
 from baudolo.restore.dumpfile import open_dump
 from baudolo.restore.run import docker_exec, stdout_of
+
+from .statements import mark_top_level
 
 SCAN_LINES = 2000
 DUMP_VERSION = {
@@ -70,15 +72,10 @@ def dump_version(sql_path: str, engine: str) -> str:
         VersionMismatchError: no version line within the first ``SCAN_LINES``.
     """
     pattern = DUMP_VERSION[engine]
-    with io.TextIOWrapper(
-        open_dump(sql_path), encoding="utf-8", errors="replace"
-    ) as handle:
-        for _ in range(SCAN_LINES):
-            line = handle.readline()
-            if not line:
-                break
-            found = pattern.search(line)
-            if found:
+    with open_dump(sql_path) as handle:
+        for line, top in islice(mark_top_level(handle), SCAN_LINES):
+            found = pattern.search(line.decode("utf-8", "replace"))
+            if top and found:
                 return found.group(1)
     raise VersionMismatchError(
         f"{sql_path} carries no {engine} version header in its first {SCAN_LINES} lines"

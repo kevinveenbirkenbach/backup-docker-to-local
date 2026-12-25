@@ -27,8 +27,10 @@ class TestPostgresSingleTransaction(unittest.TestCase):
                     check_version=False,
                 )
 
-        self.assertEqual(len(calls), 2, f"expected pre-clean + replay: {calls}")
-        preclean, replay = calls[0], calls[1]
+        self.assertEqual(
+            len(calls), 3, f"expected schema list + pre-clean + replay: {calls}"
+        )
+        _schemas, preclean, replay = calls
         self.assertNotIn(
             "--single-transaction",
             preclean,

@@ -189,15 +189,17 @@ baudolo-restore postgres \
 `--db-password <value>` still works but warns: it is visible in the process
 list.
 
-`--empty` first drops the tables, functions, types and schemas of that database
-that belong to the login or to a role whose rights it inherits. A superuser
-drops only its own objects, so restore an app with the login of that app.
+`--empty` first drops the tables, functions, types, large objects and schemas of
+that database that belong to the login or to a role whose rights it inherits. A
+superuser drops only its own objects, so restore an app with the login of that
+app.
 
 - A schema of these roles goes with everything in it, also objects of others.
   Only a schema that hosts an extension stays, together with the extension and
   the objects of others.
-- An object of the login in the schema of an unrelated role stays. The restore
-  then stops, with the other objects already dropped.
+- The schema of an unrelated role stays, with the objects of the login in it. If
+  the backup holds this schema, the restore stops, with the other objects already
+  dropped.
 
 The backup of a single database holds no owners and no grants: what comes back
 belongs to the login.

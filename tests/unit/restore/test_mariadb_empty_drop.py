@@ -37,6 +37,8 @@ class TestMariadbEmptyDrop(unittest.TestCase):
 
         drop_calls = [argv for argv in calls if any("DROP TABLE" in a for a in argv)]
         self.assertEqual(len(drop_calls), 1, f"expected ONE drop session: {calls}")
+        for argv in calls:
+            self.assertIn("--default-character-set=utf8mb4", argv)
         drop_sql = drop_calls[0][-1]
         self.assertTrue(drop_sql.startswith("SET FOREIGN_KEY_CHECKS=0; "))
         self.assertIn("DROP TABLE IF EXISTS `mailu`.`users`;", drop_sql)
@@ -46,6 +48,18 @@ class TestMariadbEmptyDrop(unittest.TestCase):
             "DROP TABLE IF EXISTS `mailu`.`x``; DROP TABLE y; -- `;", drop_sql
         )
         self.assertTrue(drop_sql.endswith("SET FOREIGN_KEY_CHECKS=1;"))
+
+    def test_a_table_name_with_a_backslash_drops_nothing(self) -> None:
+        listed = MagicMock()
+        listed.stdout = "\n".join(
+            name.encode().hex() for name in ("users", "a` \\! id #")
+        ).encode()
+        with (
+            patch.object(mariadb_mod, "docker_exec", return_value=listed) as executed,
+            self.assertRaises(ValueError),
+        ):
+            mariadb_mod._drop_tables("db", "mysql", "mailu", "mailu", {})
+        executed.assert_called_once()
 
     def test_a_database_name_that_is_no_name_is_refused(self) -> None:
         with (
