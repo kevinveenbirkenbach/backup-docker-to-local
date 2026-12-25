@@ -88,12 +88,20 @@ class TestE2EPostgresClusterRestore(unittest.TestCase):
             / f"{cls.pg_container}{CLUSTER_SUFFIX}"
         )
 
-        run(cls._restore_argv(), stdin_text="pgpw")
+        cls._restore_over_what_a_login_left()
 
         for statement in SIBLING_SQL:
             cls._psql("postgres", statement)
         cls._psql("sibling", SIBLING_PAYLOAD)
         cls.refused = run(cls._restore_argv(), check=False, stdin_text="pgpw")
+
+    @classmethod
+    def _restore_over_what_a_login_left(cls) -> None:
+        cls._psql("postgres", "ALTER DATABASE first WITH IS_TEMPLATE true")
+        cls._psql(
+            "template1", "SET ROLE app; SELECT lo_from_bytea(4711, 'left by app');"
+        )
+        run(cls._restore_argv(), stdin_text="pgpw")
 
     @classmethod
     def _restore_argv(cls) -> list:
@@ -140,6 +148,12 @@ class TestE2EPostgresClusterRestore(unittest.TestCase):
 
     def test_the_preclean_really_dropped_a_populated_cluster(self) -> None:
         self.assertEqual(self._psql("first", "SELECT v FROM t"), "first-payload")
+
+    def test_what_a_login_left_in_template1_did_not_stop_the_restore(self) -> None:
+        self.assertEqual(
+            self._psql("template1", "SELECT count(*) FROM pg_largeobject_metadata"),
+            "0",
+        )
 
     def test_a_second_empty_is_refused_once_a_foreign_database_exists(self) -> None:
         self.assertNotEqual(self.refused.returncode, 0, self.refused.stdout)

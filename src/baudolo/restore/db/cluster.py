@@ -124,7 +124,7 @@ def preclean_sql() -> str:
 
 
 def instance_databases(container: str, user: str, docker_env: dict) -> list[str]:
-    """The instance's own databases, templates and control database aside."""
+    """The databases of the instance that initdb did not create."""
     listed = docker_exec(
         container,
         [
@@ -133,17 +133,18 @@ def instance_databases(container: str, user: str, docker_env: dict) -> list[str]
             user,
             "-d",
             CONTROL_DB,
+            "-0",
             "-tAc",
             (
-                "SELECT datname FROM pg_database "
-                "WHERE NOT datistemplate AND datname <> current_database()"
+                "SELECT datname FROM pg_database WHERE datname "
+                "NOT IN ('template0', 'template1', current_database())"
             ),
         ],
         capture=True,
         docker_env=docker_env,
     ).stdout
     text = listed.decode() if isinstance(listed, bytes) else listed
-    return [name for name in text.splitlines() if name]
+    return [name for name in text.split("\0") if name]
 
 
 def assert_instance_matches_dump(

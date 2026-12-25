@@ -1,11 +1,13 @@
 import unittest
+from types import SimpleNamespace
+from unittest import mock
 
-from baudolo.restore.db.postgres import filter_superuser_only_lines
+from baudolo.restore.db import postgres as mod
 
 
 def _filter(raw: bytes, *owned: bytes) -> bytes:
     lines = raw.splitlines(keepends=True)
-    return b"".join(filter_superuser_only_lines(lines, frozenset(owned)))
+    return b"".join(mod.filter_superuser_only_lines(lines, frozenset(owned)))
 
 
 class TestFilterSuperuserOnlyLines(unittest.TestCase):
@@ -66,6 +68,24 @@ class TestFilterSuperuserOnlyLines(unittest.TestCase):
     def test_a_schema_of_another_role_still_stops_the_replay(self) -> None:
         raw = b"CREATE SCHEMA other;\n"
         self.assertEqual(_filter(raw, b"CREATE SCHEMA ext;"), raw)
+
+    def owned(self, listed: bytes) -> frozenset:
+        with mock.patch.object(
+            mod, "docker_exec", return_value=SimpleNamespace(stdout=listed)
+        ):
+            return mod._owned_schemas("db", ["-U", "app"], {})
+
+    def test_a_schema_name_with_a_newline_stands_for_itself_only(self) -> None:
+        raw = b"CREATE SCHEMA other;\nCREATE SCHEMA ext;\n"
+        listed = b'CREATE SCHEMA "a\nCREATE SCHEMA other;";\0CREATE SCHEMA ext;\0'
+        self.assertEqual(
+            _filter(raw, *self.owned(listed)),
+            b"CREATE SCHEMA other;\nCREATE SCHEMA IF NOT EXISTS ext;\n",
+        )
+
+    def test_a_blank_line_is_no_schema(self) -> None:
+        raw = b"SELECT 1;\n\nSELECT 2;\n"
+        self.assertEqual(_filter(raw, *self.owned(b"CREATE SCHEMA ext;\0")), raw)
 
     def test_text_in_a_literal_or_a_body_is_never_dropped(self) -> None:
         raw = (

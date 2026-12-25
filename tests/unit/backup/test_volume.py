@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -88,6 +89,142 @@ class TestBackupVolume(unittest.TestCase):
     def test_authoritative_is_required(self) -> None:
         with self.assertRaises(TypeError):
             mod.backup_volume("/v", "demo", "/d", source="/src/")
+
+
+class TestSymlinkInThePreviousGeneration(unittest.TestCase):
+    WHEN = 1_700_000_000
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.outside = self.write("outside/secret", b"OUTSIDE!")
+        self.volume = self.root / "volume"
+        self.kept = self.write("volume/kept", b"kept")
+        self.versions = self.root / "versions"
+        self.previous = self.versions / "20260101/demo/files"
+        self.previous.mkdir(parents=True)
+        (self.previous / "d").symlink_to(self.outside.parent)
+        self.files = self.versions / "20260102/demo/files"
+
+    def write(self, name: str, content: bytes) -> Path:
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+        path.chmod(0o600)
+        os.utime(path, (self.WHEN, self.WHEN))
+        return path
+
+    def backup(self, *, authoritative: bool = False) -> None:
+        mod.backup_volume(
+            str(self.versions),
+            "demo",
+            str(self.files.parent),
+            authoritative=authoritative,
+            source=f"{self.volume}/",
+        )
+
+    def assert_own_copy(self) -> None:
+        copied = self.files / "d/secret"
+        self.assertEqual(copied.read_bytes(), b"INSIDE!!")
+        self.assertFalse(copied.samefile(self.outside))
+        self.assertEqual((self.files / "kept").read_bytes(), b"kept")
+
+    def test_a_folder_in_its_place_is_copied_from_the_volume(self) -> None:
+        self.write("volume/d/secret", b"INSIDE!!")
+        for authoritative in (False, True):
+            with self.subTest(authoritative=authoritative):
+                self.backup(authoritative=authoritative)
+                self.assert_own_copy()
+
+    def backup_while_the_folder_appears(self, error: BackupError | None) -> list:
+        run = mod.execute_shell_command
+        calls = []
+
+        def changing(command: list[str]) -> None:
+            calls.append(command)
+            if len(calls) == 1:
+                self.write("volume/d/secret", b"INSIDE!!")
+            run(command)
+            if error is not None and len(calls) == 1:
+                raise error
+
+        with mock.patch.object(mod, "execute_shell_command", side_effect=changing):
+            self.backup()
+        return calls
+
+    def test_a_folder_that_appears_during_the_copy_is_copied_again(self) -> None:
+        self.assertEqual(len(self.backup_while_the_folder_appears(None)), 2)
+        self.assert_own_copy()
+
+    def test_a_copy_is_no_previous_generation_before_its_check(self) -> None:
+        found = []
+
+        def looking(_command: list[str]) -> None:
+            found.append(mod.get_last_backup_dir(str(self.versions), "demo", ""))
+
+        with mock.patch.object(mod, "execute_shell_command", side_effect=looking):
+            self.backup()
+        self.assertEqual(found, [f"{self.previous}/"])
+        self.assertEqual(
+            mod.get_last_backup_dir(str(self.versions), "demo", ""), f"{self.files}/"
+        )
+
+    def test_an_interrupted_copy_is_no_previous_generation(self) -> None:
+        with (
+            mock.patch.object(
+                mod, "execute_shell_command", side_effect=KeyboardInterrupt
+            ),
+            self.assertRaises(KeyboardInterrupt),
+        ):
+            self.backup()
+        self.assertEqual(
+            mod.get_last_backup_dir(str(self.versions), "demo", ""),
+            f"{self.previous}/",
+        )
+
+    def test_a_failed_copy_leaves_nothing_from_outside(self) -> None:
+        with self.assertRaises(BackupError):
+            self.backup_while_the_folder_appears(BackupError("partial", 23))
+        self.assertFalse(self.files.exists())
+
+    def test_an_unchanged_symlink_keeps_the_copy_incremental(self) -> None:
+        (self.volume / "d").symlink_to(self.outside.parent)
+        old = self.previous / "kept"
+        old.write_bytes(b"kept")
+        old.chmod(0o600)
+        os.utime(old, (self.WHEN, self.WHEN))
+        self.backup()
+        self.assertTrue((self.files / "kept").samefile(old))
+        self.assertTrue((self.files / "d").is_symlink())
+
+    def test_a_previous_generation_it_cannot_read_is_left_out(self) -> None:
+        self.write("volume/d/secret", b"INSIDE!!")
+        with mock.patch.object(mod, "symlinks", side_effect=OSError(36, "too long")):
+            self.backup()
+        self.assert_own_copy()
+
+
+class TestFolderCheck(unittest.TestCase):
+    def test_a_path_it_cannot_read_counts_as_a_folder(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertTrue(mod.has_folder_at(tmp, ["a" * 300]))
+
+    def test_a_missing_path_and_a_file_are_no_folder(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "file").touch()
+            self.assertFalse(mod.has_folder_at(tmp, ["missing", "file", "file/below"]))
+
+
+class TestSymlinks(unittest.TestCase):
+    def test_it_finds_every_symlink_and_follows_none(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tree = Path(tmp)
+            (tree / "a/b").mkdir(parents=True)
+            (tree / "a/file").touch()
+            (tree / "a/b/up").symlink_to(tree)
+            (tree / "a/broken").symlink_to("nowhere")
+            self.assertEqual(sorted(mod.symlinks(f"{tmp}/")), ["a/b/up", "a/broken"])
 
 
 class TestLastBackupDir(unittest.TestCase):

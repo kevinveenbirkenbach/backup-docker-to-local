@@ -12,12 +12,18 @@ from baudolo.backup.volume import Backing
 from . import BASE_ARGV
 
 
-def drive(*, stop: bool, fail_live: bool) -> list[str]:
-    events: list[str] = []
+def drive(
+    *,
+    stop: bool,
+    fail_live: bool,
+    fail_stopped: bool = False,
+    events: list[str] | None = None,
+) -> list[str]:
+    events = [] if events is None else events
 
     def record(versions_dir, volume_name, volume_dir, *, authoritative, source):
         events.append("authoritative" if authoritative else "live")
-        if fail_live and not authoritative:
+        if fail_stopped if authoritative else fail_live:
             raise BackupError("rsync exit code 23")
 
     with (
@@ -57,6 +63,12 @@ class TestLivePreCopy(unittest.TestCase):
             drive(stop=True, fail_live=True),
             ["live", "stop", "authoritative", "start"],
         )
+
+    def test_a_failed_stopped_copy_starts_the_containers_again(self) -> None:
+        events: list[str] = []
+        with self.assertRaises(BackupError):
+            drive(stop=True, fail_live=False, fail_stopped=True, events=events)
+        self.assertEqual(events, ["live", "stop", "authoritative", "start"])
 
     def test_a_failed_live_copy_without_a_stop_aborts_the_run(self) -> None:
         with self.assertRaises(BackupError):

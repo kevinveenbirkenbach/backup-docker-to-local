@@ -180,9 +180,11 @@ def main() -> int:
                 )
             stoppable = filter_stoppable(containers)
             change_containers_status(stoppable, "stop")
-            copy(authoritative=True)
-            if not args.shutdown:
-                change_containers_status(stoppable, "start")
+            try:
+                copy(authoritative=True)
+            finally:
+                if not args.shutdown:
+                    change_containers_status(stoppable, "start")
 
     finish_generation(version_dir, outcomes, failed)
     print("Finished volume backups.", flush=True)

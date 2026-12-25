@@ -11,7 +11,7 @@ class TestPostgresSingleTransaction(unittest.TestCase):
 
         def _capture(container, argv, **kwargs):
             calls.append(argv)
-            return MagicMock()
+            return MagicMock(stdout=b"")
 
         with tempfile.NamedTemporaryFile(suffix=".sql") as sql:
             sql.write(b"CREATE TABLE t (id int);\nINSERT INTO t VALUES (1);\n")
@@ -28,9 +28,9 @@ class TestPostgresSingleTransaction(unittest.TestCase):
                 )
 
         self.assertEqual(
-            len(calls), 3, f"expected schema list + pre-clean + replay: {calls}"
+            len(calls), 4, f"expected list + pre-clean + list + replay: {calls}"
         )
-        _schemas, preclean, replay = calls
+        _before, preclean, _after, replay = calls
         self.assertNotIn(
             "--single-transaction",
             preclean,

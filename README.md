@@ -204,6 +204,33 @@ app.
 The backup of a single database holds no owners and no grants: what comes back
 belongs to the login.
 
+### Restore a whole PostgreSQL server
+
+A row with the database `*` in the `databases.csv` saves all databases and logins
+of a server in one dump.
+
+```bash
+baudolo-restore cluster \
+  my-volume \
+  <machine-hash> \
+  <version> \
+  --container postgres \
+  --instance postgres \
+  --db-user postgres \
+  --db-password-stdin \
+  --empty < password-file
+```
+
+`--empty` first drops the databases and logins of the server. Only the databases
+`postgres`, `template0` and `template1`, the login given with `--db-user` and the
+roles PostgreSQL brings along stay. It refuses when the server has a database
+that the backup does not hold.
+
+> ⚠️ The restore runs as the superuser, also while it loads the tables of the
+> other logins. A table can carry a function of its owner that runs at this
+> moment. Use this restore only when you trust every login in the backup, and
+> otherwise save and restore each database with its own login.
+
 ### Restore MariaDB / MySQL
 
 ```bash

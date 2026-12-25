@@ -12,6 +12,7 @@ from .version import guard
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator
+    from typing import IO
 
 _SUPERUSER_ONLY_PREFIXES = (b"COMMENT ON EXTENSION", b"ALTER DEFAULT PRIVILEGES")
 _CREATE_SCHEMA = b"CREATE SCHEMA "
@@ -51,12 +52,20 @@ def _owned_schemas(
 ) -> frozenset[bytes]:
     listed = docker_exec(
         container,
-        ["psql", "-qtA", "-v", "ON_ERROR_STOP=1", *login],
+        ["psql", "-qtA0", "-v", "ON_ERROR_STOP=1", *login],
         stdin=_OWNED_SCHEMAS_SQL.read_bytes(),
         capture=True,
         docker_env=docker_env,
     )
-    return frozenset(listed.stdout.splitlines())
+    return frozenset(filter(None, listed.stdout.split(b"\0")))
+
+
+def _prepare(sql_path: str, owned: frozenset[bytes], prepared: IO[bytes]) -> None:
+    prepared.seek(0)
+    with open_dump(sql_path) as dump:
+        prepared.writelines(filter_superuser_only_lines(dump, owned))
+    prepared.truncate()
+    prepared.seek(0)
 
 
 def restore_postgres_sql(
@@ -89,10 +98,8 @@ def restore_postgres_sql(
     # Filter into a spooled temp file instead of building the whole dump in
     # memory: production dumps reach many GB and the previous read/splitlines/
     # join needed roughly three times the dump size in RSS.
-    with open_dump(sql_path) as src, tempfile.TemporaryFile() as filtered:
-        for line in filter_superuser_only_lines(src, owned):
-            filtered.write(line)
-        filtered.seek(0)
+    with tempfile.TemporaryFile() as filtered:
+        _prepare(sql_path, owned, filtered)
         if empty:
             docker_exec(
                 container,
@@ -100,6 +107,9 @@ def restore_postgres_sql(
                 stdin=_EMPTY_PRECLEAN_SQL.read_bytes(),
                 docker_env=docker_env,
             )
+            remaining = _owned_schemas(container, login, docker_env)
+            if remaining != owned:
+                _prepare(sql_path, remaining, filtered)
         docker_exec(
             container,
             ["psql", "--single-transaction", "-v", "ON_ERROR_STOP=1", *login],

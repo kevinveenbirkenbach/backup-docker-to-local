@@ -197,6 +197,39 @@ class TestReplayFeedsSql(DumpCase):
         self.assertEqual(caught.exception.returncode, 3)
 
 
+class TestSchemaListAfterThePreclean(DumpCase):
+    def replayed(self, *listed: bytes) -> bytes:
+        lists = iter(listed)
+        stdins = []
+
+        def answer(_container, _argv, *, stdin, capture=False, **_kwargs):
+            if capture:
+                return MagicMock(stdout=next(lists))
+            stdins.append(stdin if isinstance(stdin, bytes) else stdin.read())
+            return MagicMock()
+
+        dump = b"CREATE SCHEMA gone;\nCREATE SCHEMA kept;\n"
+        with patch.object(pg_mod, "docker_exec", side_effect=answer):
+            pg_mod.restore_postgres_sql(
+                container="db",
+                db_name="app",
+                user="app",
+                password="pw",
+                sql_path=write(self.dir, "x.backup.sql.gz", gzip.compress(dump)),
+                empty=True,
+                check_version=False,
+            )
+        return stdins[-1]
+
+    def test_a_dropped_schema_has_to_be_created_by_the_replay(self):
+        self.assertEqual(
+            self.replayed(
+                b"CREATE SCHEMA gone;\0CREATE SCHEMA kept;\0", b"CREATE SCHEMA kept;\0"
+            ),
+            b"CREATE SCHEMA gone;\nCREATE SCHEMA IF NOT EXISTS kept;\n",
+        )
+
+
 class TestCorruptionStopsBeforeDestroying(DumpCase):
     def truncated(self) -> str:
         packed = gzip.compress(SQL * 500)
@@ -204,7 +237,9 @@ class TestCorruptionStopsBeforeDestroying(DumpCase):
 
     def test_postgres_runs_no_preclean_on_a_truncated_dump(self):
         with (
-            patch.object(pg_mod, "docker_exec") as exec_,
+            patch.object(
+                pg_mod, "docker_exec", return_value=MagicMock(stdout=b"")
+            ) as exec_,
             self.assertRaises(EOFError),
         ):
             pg_mod.restore_postgres_sql(

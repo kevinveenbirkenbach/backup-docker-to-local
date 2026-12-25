@@ -83,13 +83,13 @@ class TestDumpInventory(unittest.TestCase):
 
 
 class TestInstanceDatabases(unittest.TestCase):
-    def test_a_name_with_a_space_is_one_database(self) -> None:
+    def test_a_name_with_a_space_or_a_newline_is_one_database(self) -> None:
         from unittest import mock
 
-        listed = mock.MagicMock(stdout=b"one two\nthree\n")
+        listed = mock.MagicMock(stdout=b"one two\0three\nfour\0")
         with mock.patch.object(cluster_mod, "docker_exec", return_value=listed):
             found = cluster_mod.instance_databases("db", "postgres", {})
-        self.assertEqual(found, ["one two", "three"])
+        self.assertEqual(found, ["one two", "three\nfour"])
 
 
 class TestInstanceRefusal(unittest.TestCase):

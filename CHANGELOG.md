@@ -21,6 +21,11 @@ Fixed:
 - Restore: *--empty* works with a fixed search path and character set
 - Restore: text inside a dump is no longer taken for a statement of the dump
 - Backup: a copy that rsync could only make in part counts as failed
+- Backup: containers start again after a failed copy
+- Restore: *cluster --empty* also works after a login marked a template database
+- Backup: a folder that replaced a symlink is copied from the volume
+- Restore: *--empty* creates each dropped schema of the backup again
+- Docs: a warning about the restore of a whole PostgreSQL server
 
 Contributors:
 

@@ -3,6 +3,8 @@ from __future__ import annotations
 import json
 import os
 import pathlib
+import shutil
+import stat
 from dataclasses import dataclass, field
 
 from baudolo.generation import FILES_DIR
@@ -10,6 +12,7 @@ from baudolo.generation import FILES_DIR
 from .shell import BackupError, execute_shell_command
 
 RSYNC_VANISHED = 24
+UNCHECKED_DIR = "draft"
 
 
 @dataclass(frozen=True)
@@ -55,6 +58,91 @@ def get_last_backup_dir(
     return None
 
 
+def symlinks(tree: str) -> list[str]:
+    """
+    Args:
+        tree: the folder to walk, without following a symlink.
+
+    Returns:
+        The path of every symlink below *tree*, relative to it.
+    """
+    found: list[str] = []
+    pending = [tree]
+    while pending:
+        with os.scandir(pending.pop()) as entries:
+            for entry in entries:
+                if entry.is_symlink():
+                    found.append(os.path.relpath(entry.path, tree))
+                elif entry.is_dir(follow_symlinks=False):
+                    pending.append(entry.path)
+    return found
+
+
+def _is_folder(path: pathlib.Path) -> bool:
+    try:
+        return stat.S_ISDIR(path.lstat().st_mode)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:
+        return True
+
+
+def has_folder_at(tree: str, paths: list[str]) -> bool:
+    """
+    Args:
+        tree: the folder the paths are relative to.
+        paths: symlinks of the previous generation.
+
+    Returns:
+        True when one of *paths* is a real folder in *tree*, or cannot be read.
+    """
+    return any(_is_folder(pathlib.Path(tree) / path) for path in paths)
+
+
+def _rsync(command: list[str]) -> None:
+    try:
+        execute_shell_command(command)
+    except BackupError as e:
+        if e.returncode != RSYNC_VANISHED:
+            raise
+        print("Warning: Some files vanished before transfer. Continuing.", flush=True)
+
+
+def _rsync_linked(command: list[str], last: str, source: str, dest: str) -> bool:
+    """
+    Args:
+        command: the rsync call without its two paths.
+        last: the previous generation, whose unchanged files are hard-linked.
+        dest: an existing folder. It carries another name until the copy is
+            checked, so a run that is killed leaves no previous generation.
+
+    Returns:
+        False when *dest* holds no copy, because a symlink of *last* could have
+        led rsync out of the generation, or *last* could not be read in full.
+    """
+    try:
+        links = symlinks(last)
+    except OSError as error:
+        print(f"Warning: Copying without {last}: {error.strerror}", flush=True)
+        return False
+    if has_folder_at(source, links):
+        return False
+    unchecked = pathlib.Path(dest).rename(pathlib.Path(dest).parent / UNCHECKED_DIR)
+    failure = None
+    try:
+        _rsync([*command, f"--link-dest={last}", source, f"{unchecked}/"])
+    except BackupError as error:
+        failure = error
+    led_outside = has_folder_at(str(unchecked), links)
+    if led_outside:
+        shutil.rmtree(unchecked)
+    else:
+        unchecked.rename(dest)
+    if failure is not None:
+        raise failure
+    return not led_outside
+
+
 def backup_volume(
     versions_dir: str,
     volume_name: str,
@@ -80,16 +168,5 @@ def backup_volume(
     cmd = ["rsync", "-aHAX", "-P", "--no-D", "--delete", "--delete-excluded"]
     if authoritative:
         cmd.append("--checksum")
-    if last:
-        cmd.append(f"--link-dest={last}")
-    cmd += [source, dest]
-
-    try:
-        execute_shell_command(cmd)
-    except BackupError as e:
-        if e.returncode == RSYNC_VANISHED:
-            print(
-                "Warning: Some files vanished before transfer. Continuing.", flush=True
-            )
-        else:
-            raise
+    if last is None or not _rsync_linked(cmd, last, source, dest):
+        _rsync([*cmd, source, dest])
