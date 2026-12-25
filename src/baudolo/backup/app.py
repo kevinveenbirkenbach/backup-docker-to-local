@@ -57,10 +57,15 @@ def finish_generation(
 
 
 def copy_stopped(
-    copy: Callable[..., None], containers: list[str], *, keep_stopped: bool
+    volume_name: str,
+    copy: Callable[..., None],
+    containers: list[str],
+    *,
+    keep_stopped: bool,
 ) -> None:
     """
     Args:
+        volume_name: the volume, for the warning.
         copy: copies the volume, told whether the copy is authoritative.
         containers: the containers using the volume.
         keep_stopped: leave the containers stopped after the copy.
@@ -69,8 +74,8 @@ def copy_stopped(
         copy(authoritative=False)
     except BackupError as error:
         print(
-            f"WARNING: live pre-copy failed; the copy with the containers "
-            f"stopped replaces it.\n{error}",
+            f"WARNING: live pre-copy of volume '{volume_name}' failed; "
+            f"the copy with its containers stopped replaces it.\n{error}",
             flush=True,
         )
     stoppable = filter_stoppable(containers)
@@ -229,7 +234,7 @@ def main() -> int:
                 copy(authoritative=False)
                 continue
 
-            copy_stopped(copy, containers, keep_stopped=args.shutdown)
+            copy_stopped(volume_name, copy, containers, keep_stopped=args.shutdown)
 
     finish_generation(version_dir, outcomes, failed)
     print("Finished volume backups.", flush=True)
