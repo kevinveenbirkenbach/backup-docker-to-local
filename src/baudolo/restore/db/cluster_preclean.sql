@@ -13,6 +13,13 @@
 -- The sweep stays catalog-wide on purpose: a scoped one leaves databases that
 -- pin a dumped role in pg_shdepend, and DROP ROLE then fails after the databases
 -- are already gone. assert_instance_matches_dump refuses before this runs.
+-- template1 may refuse connections. psql ends at a failed \connect, so going
+-- there and back first stops the sweep while every database is still there.
+-- CASCADE takes everything that depends on what a role owns, also objects of
+-- others and a cast, which has no owner: each of them stops a plain DROP OWNED.
+\set control_db :DBNAME
+\connect template1
+\connect :control_db
 SET search_path = '';
 SELECT statement
   FROM (
@@ -26,7 +33,7 @@ SELECT statement
       FROM pg_database
      WHERE datname NOT IN ('template0', 'template1', current_database())
     UNION ALL
-    SELECT 3, format('DROP OWNED BY %I', rolname)
+    SELECT 3, format('DROP OWNED BY %I CASCADE', rolname)
       FROM pg_roles
      WHERE NOT starts_with(rolname, 'pg_')
        AND rolname <> current_user
@@ -37,7 +44,7 @@ SELECT statement
 SET search_path = '';
 SELECT statement
   FROM (
-    SELECT 1 AS phase, format('DROP OWNED BY %I', rolname) AS statement
+    SELECT 1 AS phase, format('DROP OWNED BY %I CASCADE', rolname) AS statement
       FROM pg_roles
      WHERE NOT starts_with(rolname, 'pg_')
        AND rolname <> current_user

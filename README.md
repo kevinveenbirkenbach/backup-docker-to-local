@@ -169,6 +169,7 @@ baudolo-restore files \
   target-volume \
   <machine-hash> \
   <version> \
+  --repo-name my-repo \
   --source-volume source-volume
 ```
 
@@ -179,6 +180,7 @@ baudolo-restore postgres \
   my-volume \
   <machine-hash> \
   <version> \
+  --repo-name my-repo \
   --container postgres \
   --db-name appdb \
   --db-password-stdin \
@@ -214,6 +216,7 @@ baudolo-restore cluster \
   my-volume \
   <machine-hash> \
   <version> \
+  --repo-name my-repo \
   --container postgres \
   --instance postgres \
   --db-user postgres \
@@ -223,8 +226,10 @@ baudolo-restore cluster \
 
 `--empty` first drops the databases and logins of the server. Only the databases
 `postgres`, `template0` and `template1`, the login given with `--db-user` and the
-roles PostgreSQL brings along stay. It refuses when the server has a database
-that the backup does not hold.
+roles PostgreSQL brings along stay. In `postgres` and `template1` it drops what
+the other logins own there, with everything that depends on it. It refuses when
+the server has a database that the backup does not hold, or when `template1`
+accepts no connections.
 
 > ⚠️ The restore runs as the superuser, also while it loads the tables of the
 > other logins. A table can carry a function of its owner that runs at this
@@ -238,6 +243,7 @@ baudolo-restore mariadb \
   my-volume \
   <machine-hash> \
   <version> \
+  --repo-name my-repo \
   --container mariadb \
   --db-name shopdb \
   --db-password-stdin \
