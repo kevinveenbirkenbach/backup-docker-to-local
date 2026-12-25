@@ -6,6 +6,7 @@ import sys
 from contextlib import ExitStack
 from datetime import datetime
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from .cli import parse_args
 from .compose import compose_projects_with_containers, handle_docker_compose_services
@@ -29,6 +30,9 @@ from .shell import BackupError
 from .snapshot import snapshot_source, volume_snapshot
 from .volume import backup_volume, inspect_backing
 
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
 
 def finish_generation(
     version_dir: str, outcomes: dict[str, VolumeOutcome], failed: list[str]
@@ -50,6 +54,61 @@ def finish_generation(
         file=sys.stderr,
         flush=True,
     )
+
+
+def copy_stopped(
+    copy: Callable[..., None], containers: list[str], *, keep_stopped: bool
+) -> None:
+    """
+    Args:
+        copy: copies the volume, told whether the copy is authoritative.
+        containers: the containers using the volume.
+        keep_stopped: leave the containers stopped after the copy.
+    """
+    try:
+        copy(authoritative=False)
+    except BackupError as error:
+        print(
+            f"WARNING: live pre-copy failed; the copy with the containers "
+            f"stopped replaces it.\n{error}",
+            flush=True,
+        )
+    stoppable = filter_stoppable(containers)
+    try:
+        change_containers_status(stoppable, "stop")
+        copy(authoritative=True)
+    finally:
+        if not keep_stopped:
+            change_containers_status(stoppable, "start")
+
+
+def report_problems(version_dir: str, failed: list[str], skipped: list[str]) -> int:
+    """
+    Args:
+        version_dir: the generation directory.
+        failed: names of the volumes whose backup failed.
+        skipped: names of the projects that were not hard-restarted.
+
+    Returns:
+        The exit code of the run.
+    """
+    if failed:
+        print(
+            f"ERROR: {len(failed)} volume(s) failed and are missing from "
+            f"{version_dir}: {', '.join(failed)}. Repair the cause printed "
+            "with each of them above, then run the backup again.",
+            file=sys.stderr,
+            flush=True,
+        )
+    if skipped:
+        print(
+            f"ERROR: {len(skipped)} project(s) could not be locked and were not "
+            f"hard-restarted: {', '.join(skipped)}. Repair the cause "
+            "printed with each of them above, then run the backup again.",
+            file=sys.stderr,
+            flush=True,
+        )
+    return 1 if failed or skipped else 0
 
 
 def main() -> int:
@@ -170,40 +229,11 @@ def main() -> int:
                 copy(authoritative=False)
                 continue
 
-            try:
-                copy(authoritative=False)
-            except BackupError as error:
-                print(
-                    f"WARNING: live pre-copy of volume '{volume_name}' failed; "
-                    f"the copy with its containers stopped replaces it.\n{error}",
-                    flush=True,
-                )
-            stoppable = filter_stoppable(containers)
-            change_containers_status(stoppable, "stop")
-            try:
-                copy(authoritative=True)
-            finally:
-                if not args.shutdown:
-                    change_containers_status(stoppable, "start")
+            copy_stopped(copy, containers, keep_stopped=args.shutdown)
 
     finish_generation(version_dir, outcomes, failed)
     print("Finished volume backups.", flush=True)
 
     print("Handling Docker Compose services...", flush=True)
     skipped = handle_docker_compose_services(args.compose_dir, restartable)
-
-    if failed:
-        print(
-            f"ERROR: {len(failed)} volume(s) failed and are missing from "
-            f"{version_dir}: {', '.join(failed)}",
-            file=sys.stderr,
-            flush=True,
-        )
-    if skipped:
-        print(
-            f"ERROR: {len(skipped)} project(s) could not be locked and were not "
-            f"hard-restarted: {', '.join(skipped)}",
-            file=sys.stderr,
-            flush=True,
-        )
-    return 1 if failed or skipped else 0
+    return report_problems(version_dir, failed, skipped)

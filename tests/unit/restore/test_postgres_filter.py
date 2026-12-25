@@ -1,6 +1,5 @@
-import unittest
+import unittest.mock
 from types import SimpleNamespace
-from unittest import mock
 
 from baudolo.restore.db import postgres as mod
 
@@ -70,7 +69,7 @@ class TestFilterSuperuserOnlyLines(unittest.TestCase):
         self.assertEqual(_filter(raw, b"CREATE SCHEMA ext;"), raw)
 
     def owned(self, listed: bytes) -> frozenset:
-        with mock.patch.object(
+        with unittest.mock.patch.object(
             mod, "docker_exec", return_value=SimpleNamespace(stdout=listed)
         ):
             return mod._owned_schemas("db", ["-U", "app"], {})
@@ -81,6 +80,16 @@ class TestFilterSuperuserOnlyLines(unittest.TestCase):
         self.assertEqual(
             _filter(raw, *self.owned(listed)),
             b"CREATE SCHEMA other;\nCREATE SCHEMA IF NOT EXISTS ext;\n",
+        )
+
+    def test_an_owned_schema_name_with_a_newline_may_exist_already(self) -> None:
+        name = b'"a\nCREATE SCHEMA other;";'
+        self.assertEqual(
+            _filter(
+                b"CREATE SCHEMA " + name + b"\nCREATE SCHEMA other;\n",
+                *self.owned(b"CREATE SCHEMA " + name + b"\0"),
+            ),
+            b"CREATE SCHEMA IF NOT EXISTS " + name + b"\nCREATE SCHEMA other;\n",
         )
 
     def test_a_blank_line_is_no_schema(self) -> None:

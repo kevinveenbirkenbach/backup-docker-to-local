@@ -20,6 +20,20 @@ _EMPTY_PRECLEAN_SQL = Path(__file__).parent / "empty_preclean.sql"
 _OWNED_SCHEMAS_SQL = Path(__file__).parent / "owned_schemas.sql"
 
 
+def _accept_existing(statement: bytes, owned: frozenset[bytes]) -> bytes:
+    """
+    Args:
+        statement: a whole CREATE SCHEMA statement with its trailing newline.
+        owned: the CREATE SCHEMA statements of the schemas the login owns.
+
+    Returns:
+        The statement, accepting an existing schema when the login owns it.
+    """
+    if statement.rstrip(b"\r\n") not in owned:
+        return statement
+    return b"CREATE SCHEMA IF NOT EXISTS " + statement[len(_CREATE_SCHEMA) :]
+
+
 def filter_superuser_only_lines(
     lines: Iterable[bytes], owned: frozenset[bytes]
 ) -> Iterator[bytes]:
@@ -36,15 +50,21 @@ def filter_superuser_only_lines(
         passed through untouched: they may legally hold the same bytes.
     """
     dropping = False
+    schema = b""
     for line, top in mark_top_level(lines):
         if top:
+            if schema:
+                yield _accept_existing(schema, owned)
+                schema = b""
             dropping = line.startswith(_SUPERUSER_ONLY_PREFIXES)
         if dropping:
             continue
-        if top and line.rstrip(b"\r\n") in owned:
-            yield b"CREATE SCHEMA IF NOT EXISTS " + line[len(_CREATE_SCHEMA) :]
+        if schema or (top and line.startswith(_CREATE_SCHEMA)):
+            schema += line
             continue
         yield line
+    if schema:
+        yield _accept_existing(schema, owned)
 
 
 def _owned_schemas(

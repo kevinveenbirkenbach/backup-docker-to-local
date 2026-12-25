@@ -17,6 +17,7 @@ def drive(
     stop: bool,
     fail_live: bool,
     fail_stopped: bool = False,
+    fail_stop: bool = False,
     events: list[str] | None = None,
 ) -> list[str]:
     events = [] if events is None else events
@@ -25,6 +26,11 @@ def drive(
         events.append("authoritative" if authoritative else "live")
         if fail_stopped if authoritative else fail_live:
             raise BackupError("rsync exit code 23")
+
+    def change(containers, status):
+        events.append(status)
+        if fail_stop and status == "stop":
+            raise BackupError("docker stop exit code 1")
 
     with (
         mock.patch("sys.argv", BASE_ARGV),
@@ -43,11 +49,7 @@ def drive(
         ),
         mock.patch.object(app, "requires_stop", return_value=stop),
         mock.patch.object(app, "filter_stoppable", return_value=["c"]),
-        mock.patch.object(
-            app,
-            "change_containers_status",
-            side_effect=lambda containers, status: events.append(status),
-        ),
+        mock.patch.object(app, "change_containers_status", side_effect=change),
         mock.patch.object(app, "write_manifest"),
         mock.patch.object(app, "stamp_directory"),
         mock.patch.object(app, "handle_docker_compose_services", return_value=[]),
@@ -69,6 +71,12 @@ class TestLivePreCopy(unittest.TestCase):
         with self.assertRaises(BackupError):
             drive(stop=True, fail_live=False, fail_stopped=True, events=events)
         self.assertEqual(events, ["live", "stop", "authoritative", "start"])
+
+    def test_a_failed_stop_starts_the_containers_again(self) -> None:
+        events: list[str] = []
+        with self.assertRaises(BackupError):
+            drive(stop=True, fail_live=False, fail_stop=True, events=events)
+        self.assertEqual(events, ["live", "stop", "start"])
 
     def test_a_failed_live_copy_without_a_stop_aborts_the_run(self) -> None:
         with self.assertRaises(BackupError):
