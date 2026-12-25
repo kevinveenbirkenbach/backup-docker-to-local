@@ -80,10 +80,10 @@ def _owned_schemas(
     return frozenset(filter(None, listed.stdout.split(b"\0")))
 
 
-def _prepare(sql_path: str, owned: frozenset[bytes], prepared: IO[bytes]) -> None:
+def _prepare(dump: IO[bytes], owned: frozenset[bytes], prepared: IO[bytes]) -> None:
+    dump.seek(0)
     prepared.seek(0)
-    with open_dump(sql_path) as dump:
-        prepared.writelines(filter_superuser_only_lines(dump, owned))
+    prepared.writelines(filter_superuser_only_lines(dump, owned))
     prepared.truncate()
     prepared.seek(0)
 
@@ -118,8 +118,8 @@ def restore_postgres_sql(
     # Filter into a spooled temp file instead of building the whole dump in
     # memory: production dumps reach many GB and the previous read/splitlines/
     # join needed roughly three times the dump size in RSS.
-    with tempfile.TemporaryFile() as filtered:
-        _prepare(sql_path, owned, filtered)
+    with open_dump(sql_path) as dump, tempfile.TemporaryFile() as filtered:
+        _prepare(dump, owned, filtered)
         if empty:
             docker_exec(
                 container,
@@ -129,7 +129,7 @@ def restore_postgres_sql(
             )
             remaining = _owned_schemas(container, login, docker_env)
             if remaining != owned:
-                _prepare(sql_path, remaining, filtered)
+                _prepare(dump, remaining, filtered)
         docker_exec(
             container,
             ["psql", "--single-transaction", "-v", "ON_ERROR_STOP=1", *login],

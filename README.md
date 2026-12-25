@@ -125,6 +125,10 @@ Each database definition provides:
 This information is used by `baudolo` to execute
 `pg_dump`, `pg_dumpall`, or `mariadb-dump`.
 
+> ⚠️ The `databases.csv` holds passwords, and a backup holds all data. New files
+> and folders get the default rights of your shell, so other accounts of the host
+> can often read them. Run `umask 077` before `baudolo-seed` and `baudolo`.
+
 ## 💾 Running a Backup
 
 ```bash
@@ -217,12 +221,14 @@ app.
 - A schema of these roles goes with everything in it, also objects of others.
   Only a schema that hosts an extension stays, together with the extension and
   the objects of others.
+- What depends on a dropped object goes too, for example a view of another role.
 - The schema of an unrelated role stays, with the objects of the login in it. If
   the backup holds this schema, the restore stops, with the other objects already
   dropped.
 
-The backup of a single database holds no owners and no grants: what comes back
-belongs to the login.
+The backup of a single database holds no owners and no access rights: what comes
+back belongs to the login. PostgreSQL lets every login call a new function. Where
+the app had closed one, run `REVOKE EXECUTE ON FUNCTION ... FROM PUBLIC` again.
 
 ### Restore a whole PostgreSQL server
 
@@ -247,7 +253,8 @@ baudolo-restore cluster \
 roles PostgreSQL brings along stay. In `postgres` and `template1` it drops what
 the other logins own there, with everything that depends on it. It refuses when
 the server has a database that the backup does not hold, or when `template1`
-accepts no connections.
+accepts no connections. Stop everything that creates databases or logins on the
+server first: what appears after this check is dropped as well.
 
 > ⚠️ The restore runs as the superuser, also while it loads the tables of the
 > other logins. A table can carry a function of its owner that runs at this

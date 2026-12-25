@@ -85,13 +85,14 @@ class Run:
 
 
 def copy_stopped(
-    run: Run, backing: Backing, copy: Callable[..., None], containers: list[str]
+    run: Run, backing: Backing, live: Callable[..., None], containers: list[str]
 ) -> None:
     """
     Args:
         run: the backup run.
         backing: the volume.
-        copy: copies the volume, told whether the copy is authoritative.
+        live: copies the volume from its own store, told whether the copy is
+            authoritative.
         containers: the containers using the volume.
 
     Raises:
@@ -99,7 +100,7 @@ def copy_stopped(
     """
     copied = False
     try:
-        copy(authoritative=False)
+        live(authoritative=False)
         copied = True
     except BackupError as error:
         print(
@@ -112,7 +113,7 @@ def copy_stopped(
     try:
         change_containers_status(stoppable, "stop")
         if not backing.detached:
-            copy(authoritative=True)
+            live(authoritative=True)
         elif copied:
             print(
                 f"WARNING: volume '{backing.name}' has a store of its own, which "

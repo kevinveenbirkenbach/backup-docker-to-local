@@ -201,27 +201,29 @@ class TestSchemaListAfterThePreclean(DumpCase):
     def replayed(self, *listed: bytes) -> bytes:
         lists = iter(listed)
         stdins = []
+        dump = b"CREATE SCHEMA gone;\nCREATE SCHEMA kept;\n"
+        path = write(self.dir, "x.backup.sql.gz", gzip.compress(dump))
 
         def answer(_container, _argv, *, stdin, capture=False, **_kwargs):
             if capture:
                 return MagicMock(stdout=next(lists))
+            Path(path).unlink(missing_ok=True)
             stdins.append(stdin if isinstance(stdin, bytes) else stdin.read())
             return MagicMock()
 
-        dump = b"CREATE SCHEMA gone;\nCREATE SCHEMA kept;\n"
         with patch.object(pg_mod, "docker_exec", side_effect=answer):
             pg_mod.restore_postgres_sql(
                 container="db",
                 db_name="app",
                 user="app",
                 password="pw",
-                sql_path=write(self.dir, "x.backup.sql.gz", gzip.compress(dump)),
+                sql_path=path,
                 empty=True,
                 check_version=False,
             )
         return stdins[-1]
 
-    def test_a_dropped_schema_has_to_be_created_by_the_replay(self):
+    def test_a_dropped_schema_is_created_again_from_a_dump_removed_meanwhile(self):
         self.assertEqual(
             self.replayed(
                 b"CREATE SCHEMA gone;\0CREATE SCHEMA kept;\0", b"CREATE SCHEMA kept;\0"

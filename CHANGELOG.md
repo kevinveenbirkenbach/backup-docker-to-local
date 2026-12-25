@@ -5,7 +5,7 @@
 Changed:
 
 - Backup: a run that saved no volume leaves its generation without a stamp
-- Image: the stable image is also rebuilt weekly, but not during a release
+- Image: a weekly rebuild of the stable image waits for a running publication
 - Image: newer Python base image
 
 Fixed:
