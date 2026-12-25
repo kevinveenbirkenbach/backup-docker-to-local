@@ -50,6 +50,18 @@ class TestFilterSuperuserOnlyLines(unittest.TestCase):
         self.assertNotIn(b"dropme", out)
         self.assertIn(b"COMMENT ON EXTENSION kept-as-data\n", out)
 
+    def test_a_schema_that_survived_the_preclean_is_no_error(self) -> None:
+        body = (
+            b"CREATE FUNCTION public.f() RETURNS void LANGUAGE sql AS $$\n"
+            b"CREATE SCHEMA tenant;\n"
+            b"$$;\n"
+        )
+        header = b"--\n-- Name: ext; Type: SCHEMA; Schema: -; Owner: -\n--\n\n"
+        self.assertEqual(
+            _filter(header + b"CREATE SCHEMA ext;\n" + body),
+            header + b"CREATE SCHEMA IF NOT EXISTS ext;\n" + body,
+        )
+
     def test_everything_else_passes_through_verbatim(self) -> None:
         raw = (
             b"SET statement_timeout = 0;\n"

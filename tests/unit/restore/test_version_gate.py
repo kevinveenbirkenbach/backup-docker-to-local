@@ -124,16 +124,19 @@ class TestServerVersion(unittest.TestCase):
     def test_postgres_asks_over_pgpassword(self) -> None:
         with patch.object(ver, "docker_exec") as exec_:
             exec_.return_value = MagicMock(stdout=b" 17.11 \n")
-            found = ver.server_version("db", "postgres", "app", "pw")
+            found = ver.server_version(
+                "db", "postgres", "app", "pw", client=["psql", "-d", "shop"]
+            )
         self.assertEqual(found, "17.11")
         argv = exec_.call_args.args[1]
         self.assertIn("SHOW server_version", argv)
+        self.assertEqual(argv[argv.index("-d") + 1], "shop")
         self.assertEqual(exec_.call_args.kwargs["docker_env"], {"PGPASSWORD": "pw"})
 
     def test_mariadb_asks_through_the_detected_client(self) -> None:
         with patch.object(ver, "docker_exec") as exec_:
             exec_.return_value = MagicMock(stdout=b"11.8.8-MariaDB-ubu2404\n")
-            found = ver.server_version("db", "mariadb", "app", "pw", client="mysql")
+            found = ver.server_version("db", "mariadb", "app", "pw", client=["mysql"])
         self.assertEqual(found, "11.8.8-MariaDB-ubu2404")
         self.assertEqual(exec_.call_args.args[1][0], "mysql")
 

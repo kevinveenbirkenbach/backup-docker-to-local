@@ -64,7 +64,7 @@ class TestNoRestoreArgvCarriesThePassword(unittest.TestCase):
         def fake_run(cmd, *, stdin=None, capture=False, env=None):
             self.argvs.append(cmd)
             self.envs.append(env or {})
-            stdout = b"17.11\n" if "SHOW server_version" in cmd else b"t1\n"
+            stdout = b"17.11\n" if "SHOW server_version" in cmd else b"7431\n"
             if "SELECT VERSION()" in cmd:
                 stdout = b"11.8.8-MariaDB\n"
             return MagicMock(stdout=stdout)
@@ -127,7 +127,7 @@ class TestNoRestoreArgvCarriesThePassword(unittest.TestCase):
         self.assertEqual(len(self.argvs), 4, "version, list, drop, replay")
 
     def test_mariadb_version_probe(self):
-        ver.server_version("db", "mariadb", "app", SECRET, client="mariadb")
+        ver.server_version("db", "mariadb", "app", SECRET, client=["mariadb"])
         self.assert_clean("MYSQL_PWD")
 
 

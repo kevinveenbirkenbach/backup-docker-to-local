@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -13,11 +14,13 @@ if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator
 
 _SUPERUSER_ONLY_PREFIXES = (b"COMMENT ON EXTENSION", b"ALTER DEFAULT PRIVILEGES")
+_SCHEMA_ENTRY = re.compile(rb"^-- Name: .*; Type: SCHEMA; Schema: -;")
+_CREATE_SCHEMA = b"CREATE SCHEMA "
 _EMPTY_PRECLEAN_SQL = Path(__file__).parent / "empty_preclean.sql"
 
 
 def filter_superuser_only_lines(lines: Iterable[bytes]) -> Iterator[bytes]:
-    """Drop superuser-only statements an app-level psql replay cannot run.
+    """Fit a dump to the replay by an app login.
 
     Args:
         lines: dump lines including their trailing newlines.
@@ -26,9 +29,12 @@ def filter_superuser_only_lines(lines: Iterable[bytes]) -> Iterator[bytes]:
         Every line except top-level statements starting with a superuser-only
         prefix. Lines inside COPY ... FROM stdin data blocks are passed
         through untouched: a data row may legally start with the same bytes,
-        and dropping it would silently corrupt the restored table.
+        and dropping it would silently corrupt the restored table. CREATE
+        SCHEMA accepts a schema the pre-clean kept, but only under the header
+        pg_dump writes above it, never inside the body of a function.
     """
     in_copy = False
+    in_schema_entry = False
     for line in lines:
         if in_copy:
             yield line
@@ -40,6 +46,12 @@ def filter_superuser_only_lines(lines: Iterable[bytes]) -> Iterator[bytes]:
             yield line
             continue
         if line.startswith(_SUPERUSER_ONLY_PREFIXES):
+            continue
+        if line.startswith(b"-- Name: "):
+            in_schema_entry = bool(_SCHEMA_ENTRY.match(line))
+        elif in_schema_entry and line.startswith(_CREATE_SCHEMA):
+            in_schema_entry = False
+            yield b"CREATE SCHEMA IF NOT EXISTS " + line[len(_CREATE_SCHEMA) :]
             continue
         yield line
 
@@ -64,6 +76,7 @@ def restore_postgres_sql(
             container=container,
             user=user,
             password=password,
+            client=["psql", "-d", db_name],
         )
 
     docker_env = {"PGPASSWORD": password}
@@ -76,12 +89,10 @@ def restore_postgres_sql(
             filtered.write(line)
         filtered.seek(0)
         if empty:
-            with _EMPTY_PRECLEAN_SQL.open(encoding="utf-8") as preclean:
-                drop_sql = preclean.read()
             docker_exec(
                 container,
                 ["psql", "-v", "ON_ERROR_STOP=1", "-U", user, "-d", db_name],
-                stdin=drop_sql.encode(),
+                stdin=_EMPTY_PRECLEAN_SQL.read_bytes(),
                 docker_env=docker_env,
             )
         docker_exec(

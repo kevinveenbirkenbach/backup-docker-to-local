@@ -86,14 +86,23 @@ def dump_version(sql_path: str, engine: str) -> str:
 
 
 def server_version(
-    container: str, engine: str, user: str, password: str, client: str = ""
+    container: str, engine: str, user: str, password: str, client: list[str]
 ) -> str:
-    """Ask the running engine which version it is."""
+    """Ask the running engine which version it is.
+
+    Args:
+        container: the database container.
+        engine: ``postgres`` or ``mariadb``.
+        user: the login that asks.
+        password: its password.
+        client: the client command, for postgres with the database to
+            connect to: psql otherwise picks one named after the login.
+    """
     if engine == "postgres":
         return stdout_of(
             docker_exec(
                 container,
-                ["psql", "-U", user, "-tAc", "SHOW server_version"],
+                [*client, "-U", user, "-tAc", "SHOW server_version"],
                 capture=True,
                 docker_env={"PGPASSWORD": password},
             )
@@ -102,7 +111,7 @@ def server_version(
         docker_exec(
             container,
             [
-                client or "mariadb",
+                *client,
                 "-u",
                 user,
                 "-N",
@@ -141,7 +150,7 @@ def guard(
     container: str,
     user: str,
     password: str,
-    client: str = "",
+    client: list[str],
 ) -> None:
     """Compare the dump's origin against the running engine before replaying."""
     dumped = dump_version(sql_path, engine)

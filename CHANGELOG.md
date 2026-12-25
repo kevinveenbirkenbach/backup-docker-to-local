@@ -12,6 +12,10 @@ Fixed:
 
 - Backup: a generation with a failed volume gets no stamp any more
 - Restore: *--empty* also replaces the objects of a second role of the app login
+- Restore: *--empty* also replaces aggregates, operators and range types
+- Restore: *--empty* keeps a schema that hosts an extension, and the extension
+- Restore: *--empty* quotes the table names of a MariaDB database
+- Restore: the version check no longer needs a database named after the login
 
 Contributors:
 

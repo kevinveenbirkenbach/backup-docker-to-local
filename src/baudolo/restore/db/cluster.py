@@ -232,6 +232,7 @@ def restore_cluster_sql(
             container=container,
             user=user,
             password=password,
+            client=["psql", "-d", CONTROL_DB],
         )
 
     docker_env = {"PGPASSWORD": password}

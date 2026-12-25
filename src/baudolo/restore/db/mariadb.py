@@ -3,6 +3,7 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+from baudolo.databases import validate_database
 from baudolo.restore.dumpfile import open_dump, verify
 from baudolo.restore.run import docker_exec, docker_exec_sh, docker_exec_stream
 
@@ -33,6 +34,53 @@ exit 42
     return out
 
 
+def _drop_tables(
+    container: str, client: str, user: str, db_name: str, docker_env: dict[str, str]
+) -> None:
+    """Drop every table of a database.
+
+    Args:
+        container: the database container.
+        client: the client found there, a MariaDB 11 image may ship no mysql.
+        user: the login that drops.
+        db_name: the database, checked by validate_database.
+        docker_env: holds the password of the login.
+    """
+    listed = docker_exec(
+        container,
+        [
+            client,
+            "-u",
+            user,
+            "-N",
+            "-e",
+            f"SELECT HEX(table_name) FROM information_schema.tables WHERE table_schema = '{db_name}';",  # noqa: S608 - validate_database() constrains the name to ^[a-zA-Z0-9_][a-zA-Z0-9_-]*$
+        ],
+        capture=True,
+        docker_env=docker_env,
+    )
+    tables = [
+        bytes.fromhex(name).decode().replace("`", "``")
+        for name in listed.stdout.decode().split()
+    ]
+    if not tables:
+        return
+    # SET FOREIGN_KEY_CHECKS is session-scoped, so it must share one
+    # client session with the DROPs or FK constraints still fire.
+    drops = " ".join(f"DROP TABLE IF EXISTS `{db_name}`.`{name}`;" for name in tables)
+    docker_exec(
+        container,
+        [
+            client,
+            "-u",
+            user,
+            "-e",
+            f"SET FOREIGN_KEY_CHECKS=0; {drops} SET FOREIGN_KEY_CHECKS=1;",
+        ],
+        docker_env=docker_env,
+    )
+
+
 def restore_mariadb_sql(
     *,
     container: str,
@@ -43,6 +91,7 @@ def restore_mariadb_sql(
     empty: bool,
     check_version: bool = True,
 ) -> None:
+    db_name = validate_database(db_name, instance=container)
     client = _pick_client(container)
 
     if not Path(sql_path).is_file():
@@ -58,47 +107,11 @@ def restore_mariadb_sql(
             container=container,
             user=user,
             password=password,
-            client=client,
+            client=[client],
         )
 
     if empty:
-        # Do not hardcode 'mysql': MariaDB 11 images may not ship that binary.
-        result = docker_exec(
-            container,
-            [
-                client,
-                "-u",
-                user,
-                "-N",
-                "-e",
-                f"SELECT table_name FROM information_schema.tables WHERE table_schema = '{db_name}';",  # noqa: S608 - validate_database() constrains the name to ^[a-zA-Z0-9_][a-zA-Z0-9_-]*$
-            ],
-            capture=True,
-            docker_env=docker_env,
-        )
-        tables = result.stdout.decode().split()
-
-        if tables:
-            # SET FOREIGN_KEY_CHECKS is session-scoped, so it must share one
-            # client session with the DROPs or FK constraints still fire.
-            drop_sql = (
-                "SET FOREIGN_KEY_CHECKS=0; "
-                + " ".join(
-                    f"DROP TABLE IF EXISTS `{db_name}`.`{tbl}`;" for tbl in tables
-                )
-                + " SET FOREIGN_KEY_CHECKS=1;"
-            )
-            docker_exec(
-                container,
-                [
-                    client,
-                    "-u",
-                    user,
-                    "-e",
-                    drop_sql,
-                ],
-                docker_env=docker_env,
-            )
+        _drop_tables(container, client, user, db_name, docker_env)
 
     with open_dump(sql_path) as source:
         docker_exec_stream(
