@@ -24,15 +24,34 @@ class Backing:
         driver: the volume driver, ``local`` for the built-in one.
         options: the driver options; a non-empty map means the mountpoint is a
             mount target rather than the storage itself.
+        name: the name of the volume, for messages.
     """
 
     mountpoint: str
     driver: str = "local"
     options: dict = field(default_factory=dict)
+    name: str = ""
 
     @property
     def source(self) -> str:
         return f"{self.mountpoint}/"
+
+    @property
+    def detached(self) -> bool:
+        """Whether the volume has a store of its own and shows no file of it.
+
+        Raises:
+            BackupError: the store is mounted and cannot be read.
+        """
+        if self.driver == "local" and not self.options and self.mountpoint:
+            return False
+        try:
+            with os.scandir(self.mountpoint) as entries:
+                return next(entries, None) is None
+        except (FileNotFoundError, NotADirectoryError):
+            return True
+        except OSError as error:
+            raise BackupError(f"cannot read volume '{self.name}': {error}") from error
 
 
 def inspect_backing(volume_name: str) -> Backing:
@@ -44,6 +63,7 @@ def inspect_backing(volume_name: str) -> Backing:
         data.get("Mountpoint") or "",
         data.get("Driver") or "",
         data.get("Options") or {},
+        volume_name,
     )
 
 

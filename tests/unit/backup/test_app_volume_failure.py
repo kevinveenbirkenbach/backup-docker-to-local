@@ -6,6 +6,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from typing import TYPE_CHECKING
 from unittest import mock
 
 from baudolo.backup import app
@@ -16,12 +17,23 @@ from baudolo.generation import MANIFEST_FILE
 
 from . import REQUIRED_PAIRS
 
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
 BROKEN = "broken"
 LATER = "later"
 PROBE_ERROR = "docker exec probe exited 1"
+UNCOPIED = "uncopied"
+DETACHED = "detached"
 
 
-def drive(backups_dir: str, volumes: list[str], dump_error: Exception) -> dict:
+def drive(
+    backups_dir: str,
+    volumes: list[str],
+    dump_error: Exception,
+    *,
+    extra: str = "",
+) -> dict:
     """Run main() over real generation directories and stubbed docker calls.
 
     Args:
@@ -29,6 +41,7 @@ def drive(backups_dir: str, volumes: list[str], dump_error: Exception) -> dict:
         volumes: the volumes docker reports.
         dump_error: what the dump step raises for the volume ``BROKEN``, after
             leaving a partial file in its directory.
+        extra: one more flag of the command line.
 
     Returns:
         ``rc`` main's return value, ``copied`` the volumes whose files were
@@ -39,6 +52,8 @@ def drive(backups_dir: str, volumes: list[str], dump_error: Exception) -> dict:
     argv = ["baudolo"]
     for flag, value in REQUIRED_PAIRS:
         argv += [flag, backups_dir if flag == "--backups-dir" else value]
+    if extra:
+        argv.append(extra)
 
     copied: list[str] = []
     stamped: list[list[str]] = []
@@ -53,7 +68,12 @@ def drive(backups_dir: str, volumes: list[str], dump_error: Exception) -> dict:
         return VolumeOutcome(database=False, dumped=False)
 
     def copy(versions_dir, volume_name, volume_dir, *, authoritative, source):
+        if volume_name == UNCOPIED:
+            raise BackupError("rsync exit code 23")
         copied.append(volume_name)
+
+    def inspect(volume_name):
+        return Backing("" if volume_name == DETACHED else "/data")
 
     stderr = io.StringIO()
     with (
@@ -64,8 +84,7 @@ def drive(backups_dir: str, volumes: list[str], dump_error: Exception) -> dict:
         mock.patch.object(app, "containers_using_volume", return_value=["c"]),
         mock.patch.object(app, "volume_is_fully_ignored", return_value=False),
         mock.patch.object(app, "backup_dumps_for_volume", side_effect=dumps),
-        mock.patch.object(app, "inspect_backing", return_value=Backing("/data")),
-        mock.patch.object(app, "requires_stop", return_value=False),
+        mock.patch.object(app, "inspect_backing", side_effect=inspect),
         mock.patch.object(app, "backup_volume", side_effect=copy),
         mock.patch.object(
             app,
@@ -90,6 +109,9 @@ def drive(backups_dir: str, volumes: list[str], dump_error: Exception) -> dict:
 
 class TestVolumeFailure(unittest.TestCase):
     def setUp(self) -> None:
+        keep_running = mock.patch.object(app, "requires_stop", return_value=False)
+        keep_running.start()
+        self.addCleanup(keep_running.stop)
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.backups_dir = tmp.name
@@ -103,6 +125,46 @@ class TestVolumeFailure(unittest.TestCase):
 
     def test_a_later_volume_is_still_copied(self) -> None:
         self.assertEqual(self.run_over(BROKEN, LATER)["copied"], [LATER])
+
+    def test_a_volume_after_a_failed_copy_is_still_copied(self) -> None:
+        run = self.run_over(UNCOPIED, LATER)
+        self.assertNotEqual(run["rc"], 0)
+        self.assertEqual((run["copied"], run["volumes"]), ([LATER], [LATER]))
+        self.assertIsNone(run["stamped"])
+
+    def test_a_volume_that_shows_no_store_is_left_out_without_a_failure(self) -> None:
+        run = self.run_over(DETACHED, LATER)
+        self.assertEqual(run["rc"], 0)
+        self.assertEqual((run["copied"], run["volumes"]), ([LATER], [LATER]))
+        self.assertEqual(run["stamped"], sorted([LATER, MANIFEST_FILE]))
+
+    def test_a_store_this_run_unmounted_for_another_volume_is_a_failure(self) -> None:
+        self.assert_failed(self.run_with_stops("--shutdown", lambda *_: None))
+
+    def test_a_store_of_a_container_that_does_not_start_is_a_failure(self) -> None:
+        def change(_containers, status):
+            if status == "start":
+                raise BackupError("docker start exit code 1")
+
+        self.assert_failed(self.run_with_stops("", change))
+
+    def test_a_store_without_a_container_is_no_failure_after_a_stop(self) -> None:
+        run = self.run_with_stops("", lambda *_: None)
+        self.assertEqual((run["rc"], run["volumes"]), (0, [LATER]))
+
+    def run_with_stops(self, extra: str, change: Callable[..., None]) -> dict:
+        with (
+            mock.patch.object(app, "filter_stoppable", return_value=["c"]),
+            mock.patch.object(app, "change_containers_status", side_effect=change),
+            mock.patch.object(app, "requires_stop", return_value=True),
+        ):
+            error = BackupError(PROBE_ERROR)
+            return drive(self.backups_dir, [LATER, DETACHED], error, extra=extra)
+
+    def assert_failed(self, run: dict) -> None:
+        self.assertNotEqual(run["rc"], 0)
+        self.assertEqual(run["volumes"], [LATER])
+        self.assertIsNone(run["stamped"])
 
     def test_the_generation_holds_nothing_of_the_failed_volume(self) -> None:
         run = self.run_over(BROKEN, LATER)

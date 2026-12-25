@@ -25,6 +25,12 @@ Fixed:
 - Restore: *cluster --empty* also works after a login marked a template database
 - Backup: a folder that replaced a symlink is copied from the volume
 - Restore: *--empty* creates each dropped schema of the backup again
+- Restore: *cluster --empty* checks *template1* before it drops a database
+- Restore: *cluster --empty* also drops what depends on the objects of a login
+- Backup: a failed copy no longer stops the backup of the other volumes
+- Backup: a container that does not start again no longer ends the run
+- Backup: a store that docker unmounts on stop keeps its live copy
+- Backup: a volume whose own store is not mounted is left out with a warning
 - Docs: a warning about the restore of a whole PostgreSQL server
 
 Contributors:

@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import sys
 from contextlib import ExitStack
+from dataclasses import dataclass, field
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -31,7 +33,12 @@ from .snapshot import snapshot_source, volume_snapshot
 from .volume import backup_volume, inspect_backing
 
 if TYPE_CHECKING:
+    from argparse import Namespace
     from collections.abc import Callable
+
+    from pandas import DataFrame
+
+    from .volume import Backing
 
 
 def finish_generation(
@@ -56,43 +63,185 @@ def finish_generation(
     )
 
 
+@dataclass(frozen=True)
+class Run:
+    """What all volumes of one backup run share.
+
+    Args:
+        args: the command line.
+        versions_dir: the folder of all generations.
+        databases_df: the rows of databases.csv, None without dumps.
+        resolve_source: maps a path into the snapshot, None without one.
+        stopped: containers the run stopped that do not run again.
+        not_started: containers that did not start after a copy.
+    """
+
+    args: Namespace
+    versions_dir: str
+    databases_df: DataFrame | None
+    resolve_source: Callable[[str], str] | None
+    stopped: set[str] = field(default_factory=set)
+    not_started: list[str] = field(default_factory=list)
+
+
 def copy_stopped(
-    volume_name: str,
-    copy: Callable[..., None],
-    containers: list[str],
-    *,
-    keep_stopped: bool,
+    run: Run, backing: Backing, copy: Callable[..., None], containers: list[str]
 ) -> None:
     """
     Args:
-        volume_name: the volume, for the warning.
+        run: the backup run.
+        backing: the volume.
         copy: copies the volume, told whether the copy is authoritative.
         containers: the containers using the volume.
-        keep_stopped: leave the containers stopped after the copy.
+
+    Raises:
+        BackupError: no copy of the volume could be made.
     """
+    copied = False
     try:
         copy(authoritative=False)
+        copied = True
     except BackupError as error:
         print(
-            f"WARNING: live pre-copy of volume '{volume_name}' failed; "
+            f"WARNING: live pre-copy of volume '{backing.name}' failed; "
             f"the copy with its containers stopped replaces it.\n{error}",
             flush=True,
         )
     stoppable = filter_stoppable(containers)
+    run.stopped.update(stoppable)
     try:
         change_containers_status(stoppable, "stop")
-        copy(authoritative=True)
+        if not backing.detached:
+            copy(authoritative=True)
+        elif copied:
+            print(
+                f"WARNING: volume '{backing.name}' has a store of its own, which "
+                "docker unmounted with its containers; keeping the live copy.",
+                flush=True,
+            )
+        else:
+            raise BackupError(
+                f"docker unmounted the store of volume '{backing.name}' with its "
+                "containers, and its live copy failed"
+            )
     finally:
-        if not keep_stopped:
-            change_containers_status(stoppable, "start")
+        if not run.args.shutdown:
+            start_again(run, stoppable)
 
 
-def report_problems(version_dir: str, failed: list[str], skipped: list[str]) -> int:
+def start_again(run: Run, containers: list[str]) -> None:
+    """
+    Args:
+        run: the backup run; it remembers containers that do not start, so the
+            copy made while they were stopped stays.
+        containers: the containers stopped for a copy.
+    """
+    try:
+        change_containers_status(containers, "start")
+    except BackupError as error:
+        run.not_started.extend(containers)
+        print(
+            f"ERROR: not all of {', '.join(containers)} started after the copy. "
+            f"Repair the cause below, then run docker start for them.\n{error}",
+            file=sys.stderr,
+            flush=True,
+        )
+        return
+    run.stopped.difference_update(containers)
+
+
+def copy_files(
+    run: Run, backing: Backing, copy: Callable[..., None], containers: list[str]
+) -> None:
+    """
+    Args:
+        run: the backup run.
+        backing: the volume.
+        copy: copies the volume from ``source``, told whether the copy is
+            authoritative.
+        containers: the containers using the volume.
+    """
+    live = partial(copy, source=backing.source)
+    if run.resolve_source is not None:
+        source, reason = snapshot_source(
+            run.resolve_source, backing, run.args.snapshot_subject
+        )
+        if source is not None:
+            copy(authoritative=True, source=source)
+            return
+        print(
+            f"WARNING: volume '{backing.name}' is not in the snapshot "
+            f"({reason}); copying it live instead.",
+            flush=True,
+        )
+    elif requires_stop(containers, run.args.images_no_stop_required):
+        copy_stopped(run, backing, live, containers)
+        return
+    live(authoritative=False)
+
+
+def back_up_volume(
+    run: Run, volume_name: str, vol_dir: str, containers: list[str]
+) -> VolumeOutcome | None:
+    """
+    Args:
+        run: the backup run.
+        volume_name: the volume.
+        vol_dir: its folder in the generation.
+        containers: the containers using the volume.
+
+    Returns:
+        What was captured, or None when the volume shows nothing to capture.
+
+    Raises:
+        BackupError: the dump or the copy failed.
+    """
+    outcome = VolumeOutcome(database=False, dumped=False)
+    if not run.args.only_files:
+        outcome = backup_dumps_for_volume(
+            containers=containers,
+            vol_dir=vol_dir,
+            databases_df=run.databases_df,
+            database_containers=run.args.database_containers,
+        )
+    if run.args.only_sql and outcome.database:
+        if outcome.dumped:
+            return outcome
+        print(
+            f"WARNING: only-sql requested but no DB dump was produced for DB volume '{volume_name}'. "
+            "Falling back to file backup.",
+            flush=True,
+        )
+
+    backing = inspect_backing(volume_name)
+    if backing.detached:
+        if run.stopped.intersection(containers_using_volume(volume_name, stopped=True)):
+            raise BackupError(
+                f"docker unmounted the store of volume '{volume_name}' when this "
+                "run stopped its containers for another volume, and they do not "
+                "run again; start them, then run the backup without --shutdown"
+            )
+        print(
+            f"WARNING: volume '{volume_name}' has a store of its own and shows no "
+            "file: it is empty, or no container has it mounted. Its files are not "
+            "in this generation.",
+            flush=True,
+        )
+        return outcome if outcome.dumped else None
+    copy = partial(backup_volume, run.versions_dir, volume_name, vol_dir)
+    copy_files(run, backing, copy, containers)
+    return outcome
+
+
+def report_problems(
+    version_dir: str, failed: list[str], skipped: list[str], not_started: list[str]
+) -> int:
     """
     Args:
         version_dir: the generation directory.
         failed: names of the volumes whose backup failed.
         skipped: names of the projects that were not hard-restarted.
+        not_started: names of the containers that did not start after a copy.
 
     Returns:
         The exit code of the run.
@@ -113,7 +262,15 @@ def report_problems(version_dir: str, failed: list[str], skipped: list[str]) -> 
             file=sys.stderr,
             flush=True,
         )
-    return 1 if failed or skipped else 0
+    if not_started:
+        print(
+            f"ERROR: not all of these containers started after their copy: "
+            f"{', '.join(not_started)}. Repair the cause printed with each of "
+            "them above, then run docker start for them.",
+            file=sys.stderr,
+            flush=True,
+        )
+    return 1 if failed or skipped or not_started else 0
 
 
 def main() -> int:
@@ -145,6 +302,7 @@ def main() -> int:
                 volume_snapshot(args.snapshot, args.snapshot_subject, backup_time)
             )
 
+        run = Run(args, versions_dir, databases_df, resolve_source)
         for volume_name in docker_volume_names():
             print(f"Start backup routine for volume: {volume_name}", flush=True)
 
@@ -166,79 +324,27 @@ def main() -> int:
 
             vol_dir = create_volume_directory(version_dir, volume_name)
 
-            outcome = VolumeOutcome(database=False, dumped=False)
-            if not args.only_files:
-                try:
-                    outcome = backup_dumps_for_volume(
-                        containers=containers,
-                        vol_dir=vol_dir,
-                        databases_df=databases_df,
-                        database_containers=args.database_containers,
-                    )
-                except BackupError as error:
-                    discard_volume_directory(vol_dir)
-                    failed.append(volume_name)
-                    print(
-                        f"ERROR: backup of volume '{volume_name}' failed; it is "
-                        f"left out of this generation.\n{error}",
-                        file=sys.stderr,
-                        flush=True,
-                    )
-                    continue
+            try:
+                outcome = back_up_volume(run, volume_name, vol_dir, containers)
+            except BackupError as error:
+                discard_volume_directory(vol_dir)
+                failed.append(volume_name)
+                print(
+                    f"ERROR: backup of volume '{volume_name}' failed; it is "
+                    "left out of this generation. Repair the cause below, then "
+                    f"run the backup again.\n{error}",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                continue
+            if outcome is None:
+                discard_volume_directory(vol_dir)
+                continue
             outcomes[volume_name] = outcome
-
-            if args.only_sql and outcome.database:
-                if not outcome.dumped:
-                    print(
-                        f"WARNING: only-sql requested but no DB dump was produced for DB volume '{volume_name}'. "
-                        "Falling back to file backup.",
-                        flush=True,
-                    )
-                else:
-                    continue
-
-            backing = inspect_backing(volume_name)
-            live_source = backing.source
-
-            def copy(
-                *,
-                authoritative: bool,
-                source: str = live_source,
-                volume: str = volume_name,
-                target: str = vol_dir,
-            ) -> None:
-                backup_volume(
-                    versions_dir,
-                    volume,
-                    target,
-                    authoritative=authoritative,
-                    source=source,
-                )
-
-            if resolve_source is not None:
-                source, reason = snapshot_source(
-                    resolve_source, backing, args.snapshot_subject
-                )
-                if source is not None:
-                    copy(authoritative=True, source=source)
-                else:
-                    print(
-                        f"WARNING: volume '{volume_name}' is not in the snapshot "
-                        f"({reason}); copying it live instead.",
-                        flush=True,
-                    )
-                    copy(authoritative=False)
-                continue
-
-            if not requires_stop(containers, args.images_no_stop_required):
-                copy(authoritative=False)
-                continue
-
-            copy_stopped(volume_name, copy, containers, keep_stopped=args.shutdown)
 
     finish_generation(version_dir, outcomes, failed)
     print("Finished volume backups.", flush=True)
 
     print("Handling Docker Compose services...", flush=True)
     skipped = handle_docker_compose_services(args.compose_dir, restartable)
-    return report_problems(version_dir, failed, skipped)
+    return report_problems(version_dir, failed, skipped, run.not_started)

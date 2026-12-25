@@ -149,6 +149,24 @@ baudolo \
 | `--repo-name`   | Backup namespace under machine hash (required) |
 | `--databases-csv`| Path to `databases.csv` (required)         |
 
+### Volumes with a store of their own
+
+Docker mounts the store of an NFS volume, of a bind device or of a volume plugin
+only while a container uses the volume.
+
+- When the stop of its containers unmounts the store, the backup keeps the copy
+  it made while they ran, and prints a warning. Files that were written during
+  this copy may not fit together.
+- A volume whose store is not mounted, or is empty, is not in the generation. A
+  warning names it. Start a container that uses the volume, then back up again.
+- Such a volume fails when the backup stopped its containers for another volume
+  and they do not run again, as with `--shutdown`.
+
+### When a volume fails
+
+The backup leaves the volume out, goes on with the others and ends with an
+error. The generation gets no stamp.
+
 ## ♻️ Restore Operations
 
 ### Restore Volume Files

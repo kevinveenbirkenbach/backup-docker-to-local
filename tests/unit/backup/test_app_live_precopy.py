@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import tempfile
 import unittest
+from pathlib import Path
 from unittest import mock
 
 from baudolo.backup import app
@@ -17,10 +19,24 @@ def drive(
     stop: bool,
     fail_live: bool,
     fail_stopped: bool = False,
-    fail_stop: bool = False,
-    events: list[str] | None = None,
-) -> list[str]:
-    events = [] if events is None else events
+    fail_status: str | None = None,
+    backing: Backing | None = None,
+) -> tuple[int, list[str]]:
+    """Run main() over one volume with one container.
+
+    Args:
+        stop: the container has to stop for the copy.
+        fail_live: the live copy fails.
+        fail_stopped: the copy with the container stopped fails.
+        fail_status: the change of the container that fails, stop or start.
+        backing: the volume; a store of its own loses its files on the stop,
+            as docker unmounts it then.
+
+    Returns:
+        The exit code, and the copies and container changes in their order.
+    """
+    backing = backing or Backing("/var/lib/docker/volumes/vol/_data")
+    events: list[str] = []
 
     def record(versions_dir, volume_name, volume_dir, *, authoritative, source):
         events.append("authoritative" if authoritative else "live")
@@ -29,8 +45,11 @@ def drive(
 
     def change(containers, status):
         events.append(status)
-        if fail_stop and status == "stop":
-            raise BackupError("docker stop exit code 1")
+        if status == fail_status:
+            raise BackupError(f"docker {status} exit code 1")
+        if status == "stop" and backing.options:
+            for path in Path(backing.mountpoint).iterdir():
+                path.unlink()
 
     with (
         mock.patch("sys.argv", BASE_ARGV),
@@ -44,9 +63,10 @@ def drive(
         mock.patch.object(app, "backup_dumps_for_volume", return_value=(False, False)),
         mock.patch.object(
             app,
-            "inspect_backing",
-            return_value=Backing("/var/lib/docker/volumes/vol/_data"),
+            "discard_volume_directory",
+            side_effect=lambda _: events.append("discard"),
         ),
+        mock.patch.object(app, "inspect_backing", return_value=backing),
         mock.patch.object(app, "requires_stop", return_value=stop),
         mock.patch.object(app, "filter_stoppable", return_value=["c"]),
         mock.patch.object(app, "change_containers_status", side_effect=change),
@@ -55,35 +75,59 @@ def drive(
         mock.patch.object(app, "handle_docker_compose_services", return_value=[]),
         mock.patch.object(app, "backup_volume", side_effect=record),
     ):
-        app.main()
-    return events
+        return app.main(), events
 
 
 class TestLivePreCopy(unittest.TestCase):
     def test_a_failed_pre_copy_is_replaced_by_the_stopped_copy(self) -> None:
         self.assertEqual(
             drive(stop=True, fail_live=True),
-            ["live", "stop", "authoritative", "start"],
+            (0, ["live", "stop", "authoritative", "start"]),
         )
 
     def test_a_failed_stopped_copy_starts_the_containers_again(self) -> None:
-        events: list[str] = []
-        with self.assertRaises(BackupError):
-            drive(stop=True, fail_live=False, fail_stopped=True, events=events)
-        self.assertEqual(events, ["live", "stop", "authoritative", "start"])
+        self.assertEqual(
+            drive(stop=True, fail_live=False, fail_stopped=True),
+            (1, ["live", "stop", "authoritative", "start", "discard"]),
+        )
+
+    def test_a_container_that_does_not_start_again_keeps_the_copy(self) -> None:
+        self.assertEqual(
+            drive(stop=True, fail_live=False, fail_status="start"),
+            (1, ["live", "stop", "authoritative", "start"]),
+        )
 
     def test_a_failed_stop_starts_the_containers_again(self) -> None:
-        events: list[str] = []
-        with self.assertRaises(BackupError):
-            drive(stop=True, fail_live=False, fail_stop=True, events=events)
-        self.assertEqual(events, ["live", "stop", "start"])
+        self.assertEqual(
+            drive(stop=True, fail_live=False, fail_status="stop"),
+            (1, ["live", "stop", "start", "discard"]),
+        )
 
-    def test_a_failed_live_copy_without_a_stop_aborts_the_run(self) -> None:
-        with self.assertRaises(BackupError):
-            drive(stop=False, fail_live=True)
+    def test_a_failed_live_copy_without_a_stop_fails_the_volume(self) -> None:
+        self.assertEqual(drive(stop=False, fail_live=True), (1, ["live", "discard"]))
 
     def test_a_volume_without_a_stop_is_copied_live_once(self) -> None:
-        self.assertEqual(drive(stop=False, fail_live=False), ["live"])
+        self.assertEqual(drive(stop=False, fail_live=False), (0, ["live"]))
+
+
+class TestOwnStore(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        (Path(tmp.name) / "data").touch()
+        self.backing = Backing(tmp.name, options={"type": "nfs"})
+
+    def test_a_store_unmounted_by_the_stop_keeps_the_live_copy(self) -> None:
+        self.assertEqual(
+            drive(stop=True, fail_live=False, backing=self.backing),
+            (0, ["live", "stop", "start"]),
+        )
+
+    def test_a_store_unmounted_by_the_stop_fails_without_a_live_copy(self) -> None:
+        self.assertEqual(
+            drive(stop=True, fail_live=True, backing=self.backing),
+            (1, ["live", "stop", "start", "discard"]),
+        )
 
 
 if __name__ == "__main__":

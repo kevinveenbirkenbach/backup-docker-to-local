@@ -12,6 +12,40 @@ from baudolo.backup import volume as mod
 from baudolo.backup.shell import BackupError
 
 
+class TestDetachedStore(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.mountpoint = tmp.name
+
+    def test_an_empty_plain_volume_is_not_detached(self) -> None:
+        self.assertFalse(mod.Backing(self.mountpoint).detached)
+
+    def test_an_own_store_without_a_file_is_detached(self) -> None:
+        for own in ({"options": {"type": "nfs"}}, {"driver": "rexray"}):
+            with self.subTest(own=own):
+                self.assertTrue(mod.Backing(self.mountpoint, **own).detached)
+
+    def test_an_own_store_with_a_file_is_not_detached(self) -> None:
+        (Path(self.mountpoint) / "data").touch()
+        backing = mod.Backing(self.mountpoint, options={"type": "nfs"})
+        self.assertFalse(backing.detached)
+
+    def test_a_missing_or_unknown_mountpoint_is_detached(self) -> None:
+        for mountpoint in ("", f"{self.mountpoint}/gone"):
+            with self.subTest(mountpoint=mountpoint):
+                self.assertTrue(mod.Backing(mountpoint, driver="rexray").detached)
+        self.assertTrue(mod.Backing("").detached)
+
+    def test_a_store_that_cannot_be_read_is_an_error(self) -> None:
+        backing = mod.Backing(self.mountpoint, driver="rexray", name="shared")
+        with (
+            mock.patch.object(mod.os, "scandir", side_effect=OSError("stale handle")),
+            self.assertRaisesRegex(BackupError, "shared"),
+        ):
+            _ = backing.detached
+
+
 class TestBackupVolume(unittest.TestCase):
     def copy(self, **kwargs) -> str:
         with tempfile.TemporaryDirectory() as tmp:

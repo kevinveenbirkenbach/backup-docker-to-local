@@ -96,11 +96,20 @@ def docker_volume_names() -> list[str]:
     return execute_shell_command(["docker", "volume", "ls", "--format", "{{.Name}}"])
 
 
-def containers_using_volume(volume_name: str) -> list[str]:
+def containers_using_volume(volume_name: str, *, stopped: bool = False) -> list[str]:
+    """
+    Args:
+        volume_name: the volume.
+        stopped: list its stopped containers as well.
+
+    Returns:
+        The names of the containers.
+    """
     return execute_shell_command(
         [
             "docker",
             "ps",
+            *(["--all"] if stopped else []),
             "--filter",
             f"volume={volume_name}",
             "--format",
