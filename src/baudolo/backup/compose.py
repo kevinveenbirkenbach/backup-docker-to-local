@@ -10,7 +10,8 @@ from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from .docker import starting_containers
+from .docker import down_container_ids, starting_containers
+from .shell import BackupError
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -90,6 +91,7 @@ def _compose_container_ids(dir_path: str) -> str | None:
             check=False,
             capture_output=True,
             text=True,
+            errors="backslashreplace",
         )
     except (OSError, RuntimeError) as error:
         print(f"compose ps did not start in {dir_path}: {error}", flush=True)
@@ -101,6 +103,24 @@ def _compose_container_ids(dir_path: str) -> str | None:
         )
         return None
     return result.stdout
+
+
+def _project_state(dir_path: str) -> tuple[bool, str | None]:
+    """
+    Args:
+        dir_path: the compose project directory.
+
+    Returns:
+        Whether a hard restart of an earlier run did not finish, and the
+        container IDs compose printed; None when it did not answer or a hard
+        restart is pending.
+
+    Raises:
+        OSError: the project cannot be read or locked.
+    """
+    with _project_lock(dir_path):
+        pending = (Path(dir_path) / RESTART_PENDING).exists()
+        return pending, None if pending else _compose_container_ids(dir_path)
 
 
 def compose_projects_with_containers(
@@ -125,9 +145,7 @@ def compose_projects_with_containers(
         try:
             if _find_compose_file(dir_path) is None:
                 continue
-            with _project_lock(dir_path):
-                pending = (Path(dir_path) / RESTART_PENDING).exists()
-                ids = None if pending else _compose_container_ids(dir_path)
+            pending, ids = _project_state(dir_path)
         except OSError as error:
             print(f"cannot read or lock {dir_path}: {error}", flush=True)
             pending = False
@@ -156,6 +174,36 @@ def compose_projects_with_containers(
                 flush=True,
             )
     return kept
+
+
+def projects_left_down(parent_directory: str, names: list[str]) -> list[str]:
+    """
+    Args:
+        parent_directory: the directory holding one compose project dir per name.
+        names: the project dir names chosen for a hard restart.
+
+    Returns:
+        The names, in their given order, that hold a container which does not
+        run now, or whose hard restart of an earlier run did not finish. When
+        docker or compose cannot tell, a name is kept. A project torn down with
+        ``compose down`` holds no container and is left out.
+    """
+    try:
+        down = down_container_ids()
+    except (BackupError, OSError) as error:
+        print(f"docker cannot tell which containers are down: {error}", flush=True)
+        return names
+    left = []
+    for name in names:
+        dir_path = str(Path(parent_directory) / name)
+        try:
+            _, held = _project_state(dir_path)
+        except OSError as error:
+            print(f"cannot read or lock {dir_path}: {error}", flush=True)
+            held = None
+        if held is None or not down.isdisjoint(held.split()):
+            left.append(name)
+    return left
 
 
 @contextmanager
@@ -279,7 +327,8 @@ def handle_docker_compose_services(
         hard_restart_required: the project dir names to hard-restart.
 
     Returns:
-        The names whose hard restart was skipped because they cannot be locked.
+        The names whose hard restart failed, or was skipped because they cannot
+        be locked.
     """
     skipped = []
     for entry in os.scandir(parent_directory):
@@ -291,16 +340,24 @@ def handle_docker_compose_services(
 
         print(f"Checking directory: {dir_path}", flush=True)
 
-        compose_file = _find_compose_file(dir_path)
-        if compose_file is None:
-            print("No supported compose file found. Skipping.", flush=True)
+        if name not in hard_restart_required:
+            print(f"{name}: no restart required.", flush=True)
             continue
 
-        if name in hard_restart_required:
+        try:
+            if _find_compose_file(dir_path) is None:
+                print("No supported compose file found. Skipping.", flush=True)
+                continue
             print(f"{name}: hard restart required.", flush=True)
             wait_for_startup(dir_path)
-            if not hard_restart_docker_services(dir_path):
-                skipped.append(name)
-        else:
-            print(f"{name}: no restart required.", flush=True)
+            done = hard_restart_docker_services(dir_path)
+        except (BackupError, OSError, subprocess.CalledProcessError) as error:
+            print(
+                f"ERROR: the hard restart of {dir_path} failed: {error}",
+                file=sys.stderr,
+                flush=True,
+            )
+            done = False
+        if not done:
+            skipped.append(name)
     return skipped

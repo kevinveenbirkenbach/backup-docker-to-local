@@ -65,8 +65,8 @@ touches the disk. Generations written before compression hold
 * `<timestamp>`
   Backup generation (`YYYYMMDDHHMMSS`). It carries the `dirval` stamp only when
   the run backed up at least one volume and none failed. A generation without a
-  stamp is not complete; when the run reached its end, `manifest.json` names the
-  volumes it saved.
+  stamp is not complete; its `manifest.json`, when the run could write one, names
+  the volumes it saved.
 
 * `<volume-name>`
   Docker volume name
@@ -172,10 +172,22 @@ The backup leaves the volume out, goes on with the others and ends with an
 error. The generation gets no stamp.
 
 - The check for a database program in a container is stopped after 60 seconds,
-  and its volume fails.
+  and its volume fails. So does a volume whose folder cannot be created.
+- A hard restart that fails does not stop the others. The run ends with an error
+  and names the projects.
 - A file that `dirval` cannot hash, for example one whose name is not valid
-  UTF-8, leaves the generation without a stamp. All volumes are still saved,
-  and the run ends with an error.
+  UTF-8, leaves the generation without a stamp. So does a stamp or a
+  `manifest.json` that cannot be written, for example on a full disk. The volumes
+  that were copied stay saved, and the run ends with an error.
+- After such an error the run skips the hard restart of a project named with
+  `--hard-restart-projects`, unless the project could stay down: one of its
+  containers does not run, an earlier hard restart did not finish, or docker or
+  compose cannot tell. A project taken down with `compose down` stays down. A
+  failed volume alone does not skip the hard restart.
+- When the folder of a failed volume cannot be removed, it is renamed to
+  `.discarded-<volume-name>`, where no restore and no later backup looks for it.
+  Remove it by hand. An error names a folder that cannot be renamed either: do
+  not restore from it, and remove it before the next backup.
 
 ## ♻️ Restore Operations
 

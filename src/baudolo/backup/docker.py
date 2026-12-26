@@ -10,6 +10,7 @@ if TYPE_CHECKING:
 
 EXEC_NOT_FOUND = 127
 EXEC_START_FAILED = 126
+DOWN_STATES = ("created", "exited", "dead", "restarting")
 MISSING_EXECUTABLE = re.compile(rb"executable file\b.*\bnot found")
 
 
@@ -141,18 +142,30 @@ def starting_containers(project_dir: str) -> list[str]:
 
 
 def is_listed(container: str) -> bool:
-    listed = execute_shell_command(
-        [
-            "docker",
-            "ps",
-            "-a",
-            "--filter",
-            f"name=^{container}$",
-            "--format",
-            "{{.Names}}",
-        ]
+    return container in execute_shell_command(
+        ["docker", "ps", "--all", "--format", "{{.Names}}"]
     )
-    return bool(listed and listed[0].strip())
+
+
+def down_container_ids() -> set[str]:
+    """
+    Returns:
+        The full IDs of the containers that do not run now, also of those that
+        docker starts again and again.
+    """
+    down = [f"status={state}" for state in DOWN_STATES]
+    return set(
+        execute_shell_command(
+            [
+                "docker",
+                "ps",
+                "--no-trunc",
+                *(arg for state in down for arg in ("--filter", state)),
+                "--format",
+                "{{.ID}}",
+            ]
+        )
+    )
 
 
 def is_swarm_task(container: str) -> bool:

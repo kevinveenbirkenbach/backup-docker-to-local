@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 import threading
 import unittest
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import nullcontext, redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
@@ -48,7 +48,7 @@ class TestComposeProjectsWithContainers(unittest.TestCase):
             listed = {str(mailu.resolve()): "4f2a\n", str(stalwart.resolve()): ""}
             commands: list[list[str]] = []
 
-            def fake_run(cmd, check, capture_output, text):
+            def fake_run(cmd, **_):
                 commands.append(cmd)
                 return mock.Mock(returncode=0, stdout=listed[cmd[2]], stderr="")
 
@@ -316,6 +316,33 @@ class TestHardRestartMarksItsOwnRun(unittest.TestCase):
         self.assertEqual(skipped, ["mailu"])
         self.assertEqual(seen, [("stalwart", "down"), ("stalwart", "up")])
 
+    def test_a_failed_restart_is_reported_and_the_next_project_restarted(
+        self,
+    ) -> None:
+        seen: list[tuple[str, str]] = []
+
+        def fake_run(cmd, check):
+            seen.append((Path(cmd[2]).name, cmd[4]))
+            if seen[-1] == ("mailu", "up"):
+                raise subprocess.CalledProcessError(1, cmd)
+
+        with tempfile.TemporaryDirectory() as td:
+            setup_compose_dir(Path(td), "mailu")
+            setup_compose_dir(Path(td), "stalwart")
+            with (
+                mock.patch.object(compose.shutil, "which", return_value=COMPOSE),
+                mock.patch.object(compose.subprocess, "run", new=fake_run),
+                mock.patch.object(compose, "wait_for_startup"),
+                redirect_stdout(io.StringIO()),
+                redirect_stderr(io.StringIO()),
+            ):
+                skipped = compose.handle_docker_compose_services(
+                    td, ["mailu", "stalwart"]
+                )
+
+        self.assertEqual(skipped, ["mailu"])
+        self.assertIn(("stalwart", "up"), seen)
+
     def test_a_mark_that_cannot_be_removed_still_restarts_the_next_project(
         self,
     ) -> None:
@@ -401,7 +428,24 @@ class TestHardRestartWaitsForStartup(unittest.TestCase):
         self.assertEqual(seen, [("wait", "mailu"), ("restart", "mailu")])
 
 
-def drive(kept: list[str], skipped: list[str]) -> tuple[list[tuple], int, str]:
+def drive(
+    kept: list[str],
+    skipped: list[str],
+    *,
+    extra: tuple[str, ...] = (),
+    overrides: dict | None = None,
+) -> tuple[list[tuple], int, str]:
+    """
+    Args:
+        kept: the projects the probe before the backup picks.
+        skipped: the projects whose hard restart was refused.
+        extra: more arguments of the command line; a later one wins.
+        overrides: names in ``app`` replaced after the stubs below.
+
+    Returns:
+        What happened to the projects and containers in order, the exit code
+        and what main wrote to stderr.
+    """
     events: list[tuple] = []
     err = io.StringIO()
 
@@ -417,7 +461,7 @@ def drive(kept: list[str], skipped: list[str]) -> tuple[list[tuple], int, str]:
         return skipped
 
     with (
-        mock.patch("sys.argv", ARGV),
+        mock.patch("sys.argv", [*ARGV, *extra]),
         mock.patch.object(app, "get_machine_id", return_value="machine"),
         mock.patch.object(app, "create_version_directory", return_value="/gen"),
         mock.patch.object(app, "create_volume_directory", return_value="/gen/vol"),
@@ -439,6 +483,7 @@ def drive(kept: list[str], skipped: list[str]) -> tuple[list[tuple], int, str]:
         mock.patch.object(
             app, "handle_docker_compose_services", side_effect=record_restart
         ),
+        mock.patch.multiple(app, **overrides) if overrides else nullcontext(),
         redirect_stdout(io.StringIO()),
         redirect_stderr(err),
     ):
@@ -462,7 +507,7 @@ class TestHardRestartSparesATornDownProject(unittest.TestCase):
     def test_a_skipped_hard_restart_fails_the_run(self) -> None:
         _, code, err = drive(["mailu"], ["mailu"])
         self.assertEqual(code, 1)
-        self.assertIn("1 project(s) could not be locked", err)
+        self.assertIn("hard restart of 1 project(s) failed", err)
         self.assertIn("mailu", err)
 
 

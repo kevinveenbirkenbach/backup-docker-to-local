@@ -1,5 +1,24 @@
 # Changelog
 
+## [8.0.7] - 2026-12-26
+
+Changed:
+
+- Backup: a failed stamp skips the hard restart, except where a container is down
+
+Fixed:
+
+- Backup: command output that is not UTF-8 no longer ends the run
+- Backup: a stamp or manifest that cannot be written leaves no partial file
+- Backup: a full disk no longer ends the run before stopped projects are back
+- Backup: a failed hard restart no longer keeps the other projects down
+- Backup: a removed container is not mistaken for one with a similar name
+- Backup: a folder that cannot be removed is no base of a later backup
+
+Contributors:
+
+- [Kevin Veen-Birkenbach](https://veen.world): backup fix
+
 ## [8.0.6] - 2026-12-26
 
 Fixed:

@@ -15,6 +15,7 @@ from baudolo.backup.dumps import VolumeOutcome
 from baudolo.backup.shell import BackupError
 from baudolo.backup.volume import Backing
 from baudolo.generation import MANIFEST_FILE
+from tests.unit.stamp.full_disk import full_disk
 
 from . import REQUIRED_PAIRS
 
@@ -208,6 +209,18 @@ class TestVolumeFailure(unittest.TestCase):
         error = BackupError(PROBE_ERROR, returncode=1)
         return drive(self.backups_dir, volumes, error, overrides=overrides)
 
+    def test_a_folder_that_cannot_be_created_fails_only_its_volume(self) -> None:
+        real = app.create_volume_directory
+
+        def create(version_dir, volume_name):
+            if volume_name == BROKEN:
+                raise OSError(28, "No space left on device")
+            return real(version_dir, volume_name)
+
+        run = self.run_with([BROKEN, LATER], create_volume_directory=create)
+        self.assertEqual((run["rc"], run["volumes"]), (1, [LATER]))
+        self.assertEqual(run["entries"], sorted([LATER, MANIFEST_FILE]))
+
     def test_a_failed_ignore_check_leaves_out_only_its_volume(self) -> None:
         check = mock.Mock(
             side_effect=[BackupError("docker inspect exit code 1"), False]
@@ -228,6 +241,27 @@ class TestVolumeFailure(unittest.TestCase):
         outcomes = {LATER: VolumeOutcome(database=False, dumped=False)}
         with contextlib.redirect_stderr(io.StringIO()):
             self.assertFalse(app.finish_generation(self.backups_dir, outcomes, []))
+
+    def test_a_manifest_that_cannot_be_written_costs_the_stamp(self) -> None:
+        outcomes = {LATER: VolumeOutcome(database=False, dumped=False)}
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr), full_disk():
+            stamped = app.finish_generation(self.backups_dir, outcomes, [])
+        self.assertFalse(stamped)
+        self.assertEqual(list(Path(self.backups_dir).iterdir()), [])
+        self.assertIn("no stamp", stderr.getvalue())
+
+    def test_a_volume_in_the_place_of_the_stamp_costs_only_the_stamp(self) -> None:
+        taken = Path(self.backups_dir) / "directory_stemp.json"
+        taken.mkdir()
+        (taken / "files").mkdir()
+        outcomes = {taken.name: VolumeOutcome(database=False, dumped=False)}
+        with (
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            self.assertFalse(app.finish_generation(self.backups_dir, outcomes, []))
+        self.assertTrue((taken / "files").is_dir())
 
     def test_a_folder_that_cannot_be_removed_does_not_end_the_run(self) -> None:
         refused = BackupError("rm exit code 1")
