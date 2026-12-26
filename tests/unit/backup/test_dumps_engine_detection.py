@@ -1,3 +1,4 @@
+import io
 import unittest
 from unittest.mock import patch
 
@@ -156,6 +157,36 @@ class TestBackupDispatch(unittest.TestCase):
                 dumps_mod.VolumeOutcome(database=False, dumped=False, engine=None),
             )
         self.assertEqual(probe.calls, [])
+
+
+class TestRemovedContainer(unittest.TestCase):
+    def over(self, *answers, listed=False):
+        with (
+            patch.object(dumps_mod, "backup_mariadb_or_postgres", side_effect=answers),
+            patch.object(dumps_mod, "is_listed", return_value=listed),
+        ):
+            return dumps_mod.backup_dumps_for_volume(
+                containers=["gone", "db"][: len(answers)],
+                vol_dir="unwritten",
+                databases_df=_df([]),
+                database_containers=["gone", "db"],
+            )
+
+    def test_the_surviving_container_is_still_dumped(self):
+        dumped = dumps_mod.VolumeOutcome(database=True, dumped=True, engine="postgres")
+        with patch("sys.stderr", new_callable=io.StringIO) as warned:
+            self.assertEqual(self.over(BackupError("gone"), dumped), dumped)
+        self.assertIn("'gone'", warned.getvalue())
+
+    def test_without_a_dump_from_another_one_the_volume_fails(self):
+        plain = dumps_mod.VolumeOutcome(database=False, dumped=False)
+        with self.assertRaises(BackupError):
+            self.over(BackupError("gone"), plain)
+
+    def test_a_listed_container_that_fails_is_an_error(self):
+        dumped = dumps_mod.VolumeOutcome(database=True, dumped=True, engine="postgres")
+        with self.assertRaises(BackupError):
+            self.over(BackupError("broken"), dumped, listed=True)
 
 
 if __name__ == "__main__":

@@ -11,7 +11,8 @@ from pandas.errors import EmptyDataError
 from baudolo.databases import COLUMNS, DELIMITER
 
 from .db import backup_database, get_instance
-from .docker import has_tool, image_id
+from .docker import has_tool, image_id, is_listed
+from .shell import BackupError
 
 DUMP_TOOLS: tuple[tuple[str, str], ...] = (
     ("postgres", "pg_dumpall"),
@@ -137,19 +138,35 @@ def backup_dumps_for_volume(
     found_db = False
     dumped_any = False
     engine: str | None = None
+    removed: BackupError | None = None
 
     for c in containers:
-        outcome = backup_mariadb_or_postgres(
-            container=c,
-            volume_dir=vol_dir,
-            databases_df=databases_df,
-            database_containers=database_containers,
-        )
+        try:
+            outcome = backup_mariadb_or_postgres(
+                container=c,
+                volume_dir=vol_dir,
+                databases_df=databases_df,
+                database_containers=database_containers,
+            )
+        except BackupError as error:
+            if is_listed(c):
+                raise
+            print(
+                f"WARNING: container '{c}' was removed during the run, "
+                "no dump was taken from it.",
+                file=sys.stderr,
+                flush=True,
+            )
+            removed = error
+            continue
         if outcome.database:
             found_db = True
         if outcome.dumped:
             dumped_any = True
         if engine is None:
             engine = outcome.engine
+
+    if removed is not None and not dumped_any:
+        raise removed
 
     return VolumeOutcome(database=found_db, dumped=dumped_any, engine=engine)
