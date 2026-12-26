@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from .docker import get_image_info, is_swarm_task
+from .docker import get_image_info, is_listed, is_swarm_task
+from .shell import BackupError
 
 
 def is_image_ignored(container: str, images_no_backup_required: list[str]) -> bool:
@@ -18,9 +19,17 @@ def volume_is_fully_ignored(
     """
     Skip file backup only if all containers linked to the volume are ignored.
     """
-    if not containers:
-        return False
-    return all(is_image_ignored(c, images_no_backup_required) for c in containers)
+    ignored = False
+    for container in containers:
+        try:
+            if not is_image_ignored(container, images_no_backup_required):
+                return False
+        except BackupError:
+            if is_listed(container):
+                raise
+            continue
+        ignored = True
+    return ignored
 
 
 def requires_stop(containers: list[str], images_no_stop_required: list[str]) -> bool:

@@ -6,6 +6,7 @@ import unittest
 from unittest import mock
 
 from baudolo.backup import policy as mod
+from baudolo.backup.shell import BackupError
 
 
 class TestIsImageIgnored(unittest.TestCase):
@@ -32,6 +33,24 @@ class TestVolumeIsFullyIgnored(unittest.TestCase):
     def test_all_ignored_skips_the_volume(self) -> None:
         with mock.patch.object(mod, "get_image_info", side_effect=["a", "a"]):
             self.assertTrue(mod.volume_is_fully_ignored(["c1", "c2"], ["a"]))
+
+    def inspect_of_first_fails(self, containers: list[str], *, listed: bool) -> bool:
+        answers = [BackupError("docker inspect exit code 1"), "a"]
+        with (
+            mock.patch.object(mod, "get_image_info", side_effect=answers),
+            mock.patch.object(mod, "is_listed", return_value=listed),
+        ):
+            return mod.volume_is_fully_ignored(containers, ["a"])
+
+    def test_a_removed_container_does_not_count(self) -> None:
+        self.assertTrue(self.inspect_of_first_fails(["gone", "c2"], listed=False))
+
+    def test_only_removed_containers_ignore_nothing(self) -> None:
+        self.assertFalse(self.inspect_of_first_fails(["gone"], listed=False))
+
+    def test_a_listed_container_that_cannot_be_inspected_is_an_error(self) -> None:
+        with self.assertRaises(BackupError):
+            self.inspect_of_first_fails(["c1"], listed=True)
 
 
 class TestRequiresStop(unittest.TestCase):

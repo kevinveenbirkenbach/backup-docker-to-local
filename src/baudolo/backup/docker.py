@@ -3,7 +3,7 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING
 
-from .shell import BackupError, execute_shell_command
+from .shell import BackupError, execute_probe, execute_shell_command
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -80,7 +80,7 @@ def has_tool(container: str, tool: str) -> bool:
             dumping them.
     """
     try:
-        execute_shell_command(docker_exec_argv(container, [tool, "--version"]))
+        execute_probe(docker_exec_argv(container, [tool, "--version"]))
     except BackupError as error:
         if error.returncode == EXEC_NOT_FOUND:
             return False
@@ -140,6 +140,21 @@ def starting_containers(project_dir: str) -> list[str]:
     )
 
 
+def is_listed(container: str) -> bool:
+    listed = execute_shell_command(
+        [
+            "docker",
+            "ps",
+            "-a",
+            "--filter",
+            f"name=^{container}$",
+            "--format",
+            "{{.Names}}",
+        ]
+    )
+    return bool(listed and listed[0].strip())
+
+
 def is_swarm_task(container: str) -> bool:
     """Swarm-managed task containers must never be stopped or started
     manually: the orchestrator replaces the stopped task and a later
@@ -159,18 +174,7 @@ def is_swarm_task(container: str) -> bool:
             ]
         )
     except BackupError:
-        still_listed = execute_shell_command(
-            [
-                "docker",
-                "ps",
-                "-a",
-                "--filter",
-                f"name=^{container}$",
-                "--format",
-                "{{.Names}}",
-            ]
-        )
-        if still_listed and still_listed[0].strip():
+        if is_listed(container):
             raise
         return True
     return bool(out and out[0].strip())

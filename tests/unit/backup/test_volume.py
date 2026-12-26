@@ -188,7 +188,8 @@ class TestSymlinkInThePreviousGeneration(unittest.TestCase):
         return calls
 
     def test_a_folder_that_appears_during_the_copy_is_copied_again(self) -> None:
-        self.assertEqual(len(self.backup_while_the_folder_appears(None)), 2)
+        calls = self.backup_while_the_folder_appears(None)
+        self.assertEqual([call[0] for call in calls], ["rsync", "rm", "rsync"])
         self.assert_own_copy()
 
     def test_a_copy_is_no_previous_generation_before_its_check(self) -> None:

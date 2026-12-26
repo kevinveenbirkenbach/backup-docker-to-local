@@ -3,13 +3,14 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
 from typing import TYPE_CHECKING
 from unittest import mock
 
-from baudolo.backup import app
+from baudolo.backup import app, layout
 from baudolo.backup.dumps import VolumeOutcome
 from baudolo.backup.shell import BackupError
 from baudolo.backup.volume import Backing
@@ -27,12 +28,22 @@ UNCOPIED = "uncopied"
 DETACHED = "detached"
 
 
+def command_line(backups_dir: str, extra: str) -> list[str]:
+    argv = ["baudolo"]
+    for flag, value in REQUIRED_PAIRS:
+        argv += [flag, backups_dir if flag == "--backups-dir" else value]
+    if extra:
+        argv.append(extra)
+    return argv
+
+
 def drive(
     backups_dir: str,
     volumes: list[str],
     dump_error: Exception,
     *,
     extra: str = "",
+    overrides: dict | None = None,
 ) -> dict:
     """Run main() over real generation directories and stubbed docker calls.
 
@@ -42,6 +53,7 @@ def drive(
         dump_error: what the dump step raises for the volume ``BROKEN``, after
             leaving a partial file in its directory.
         extra: one more flag of the command line.
+        overrides: names in ``app`` replaced after the stubs below.
 
     Returns:
         ``rc`` main's return value, ``copied`` the volumes whose files were
@@ -49,12 +61,7 @@ def drive(
         manifest volumes, ``stamped`` the entries at stamp time or None without
         a stamp, ``stderr`` what main wrote there.
     """
-    argv = ["baudolo"]
-    for flag, value in REQUIRED_PAIRS:
-        argv += [flag, backups_dir if flag == "--backups-dir" else value]
-    if extra:
-        argv.append(extra)
-
+    argv = command_line(backups_dir, extra)
     copied: list[str] = []
     stamped: list[list[str]] = []
 
@@ -92,6 +99,9 @@ def drive(
             side_effect=lambda path: stamped.append(entries(path)),
         ),
         mock.patch.object(app, "handle_docker_compose_services", return_value=[]),
+        mock.patch.multiple(app, **overrides)
+        if overrides
+        else contextlib.nullcontext(),
         contextlib.redirect_stdout(io.StringIO()),
         contextlib.redirect_stderr(stderr),
     ):
@@ -193,6 +203,38 @@ class TestVolumeFailure(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             drive(self.backups_dir, [BROKEN, LATER], RuntimeError("bug"))
         self.assertEqual(list(Path(self.backups_dir).rglob(MANIFEST_FILE)), [])
+
+    def run_with(self, volumes: list[str], **overrides) -> dict:
+        error = BackupError(PROBE_ERROR, returncode=1)
+        return drive(self.backups_dir, volumes, error, overrides=overrides)
+
+    def test_a_failed_ignore_check_leaves_out_only_its_volume(self) -> None:
+        check = mock.Mock(
+            side_effect=[BackupError("docker inspect exit code 1"), False]
+        )
+        run = self.run_with(["unchecked", LATER], volume_is_fully_ignored=check)
+        self.assertEqual((run["rc"], run["volumes"]), (1, [LATER]))
+        self.assertEqual(run["entries"], sorted([LATER, MANIFEST_FILE]))
+
+    def test_a_stamp_that_cannot_be_written_fails_the_finished_run(self) -> None:
+        unencodable = UnicodeEncodeError("utf-8", "\udcff", 0, 1, "surrogates")
+        stamp = mock.Mock(side_effect=unencodable)
+        run = self.run_with([LATER], stamp_directory=stamp)
+        self.assertEqual((run["rc"], run["volumes"]), (1, [LATER]))
+        self.assertIn("no stamp", run["stderr"])
+
+    def test_a_file_name_that_is_not_utf8_gets_no_stamp(self) -> None:
+        (Path(self.backups_dir) / os.fsdecode(b"\xff")).touch()
+        outcomes = {LATER: VolumeOutcome(database=False, dumped=False)}
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertFalse(app.finish_generation(self.backups_dir, outcomes, []))
+
+    def test_a_folder_that_cannot_be_removed_does_not_end_the_run(self) -> None:
+        refused = BackupError("rm exit code 1")
+        with mock.patch.object(layout, "execute_shell_command", side_effect=refused):
+            run = self.run_over(BROKEN, LATER)
+        self.assertEqual((run["rc"], run["copied"]), (1, [LATER]))
+        self.assertIn("could not be removed", run["stderr"])
 
 
 if __name__ == "__main__":

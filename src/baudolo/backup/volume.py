@@ -3,7 +3,6 @@ from __future__ import annotations
 import json
 import os
 import pathlib
-import shutil
 import stat
 from dataclasses import dataclass, field
 
@@ -155,7 +154,7 @@ def _rsync_linked(command: list[str], last: str, source: str, dest: str) -> bool
         failure = error
     led_outside = has_folder_at(str(unchecked), links)
     if led_outside:
-        shutil.rmtree(unchecked)
+        execute_shell_command(["rm", "-rf", "--", str(unchecked)])
     else:
         unchecked.rename(dest)
     if failure is not None:

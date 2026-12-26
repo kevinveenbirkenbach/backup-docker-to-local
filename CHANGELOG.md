@@ -1,5 +1,19 @@
 # Changelog
 
+## [8.0.6] - 2026-12-26
+
+Fixed:
+
+- Backup: the check for a dump program in a container stops after 60 seconds
+- Backup: only containers listed as databases are checked for a dump program
+- Backup: a container that is removed during the run no longer ends the run
+- Backup: a failed ignore check or folder removal no longer ends the run
+- Backup: a file that cannot be hashed costs the stamp, not the volumes
+
+Contributors:
+
+- [Kevin Veen-Birkenbach](https://veen.world): backup fix
+
 ## [8.0.5] - 2026-12-24
 
 Changed:
