@@ -68,15 +68,9 @@ class TestE2EMariaDBNoCopy(unittest.TestCase):
             cls.db_container, user=cls.db_user, password=cls.db_password, timeout_s=90
         )
 
-        docker_exec(
-            cls.db_container,
-            (
-                f"mariadb -h 127.0.0.1 -u{cls.db_user} "
-                f'-e "CREATE TABLE {cls.db_name}.t (id INT PRIMARY KEY, v VARCHAR(50)); '
-                f"INSERT INTO {cls.db_name}.t VALUES (1,'ok');\""
-            ),
-            secrets={"MYSQL_PWD": cls.db_password},
-            check=True,
+        cls.sql(
+            "CREATE TABLE t (id INT PRIMARY KEY, v VARCHAR(50));"
+            "INSERT INTO t VALUES (1,'ok');"
         )
 
         cls.databases_csv = f"/tmp/{cls.prefix}/databases.csv"
@@ -96,7 +90,18 @@ class TestE2EMariaDBNoCopy(unittest.TestCase):
             only_sql=True,
         )
 
+        cls.sql("CREATE TABLE `late ``table` (id INT PRIMARY KEY);")
         restore_latest_mariadb(cls)
+
+    @classmethod
+    def sql(cls, statement: str) -> str:
+        return docker_exec(
+            cls.db_container,
+            f"mariadb -h 127.0.0.1 -u{cls.db_user} -N {cls.db_name}",
+            secrets={"MYSQL_PWD": cls.db_password},
+            check=True,
+            stdin_text=statement,
+        ).stdout.strip()
 
     @classmethod
     def tearDownClass(cls) -> None:
@@ -108,6 +113,9 @@ class TestE2EMariaDBNoCopy(unittest.TestCase):
             / "files"
         )
         self.assertFalse(p.exists(), f"Did not expect files backup dir at: {p}")
+
+    def test_a_table_made_after_the_backup_is_gone(self) -> None:
+        self.assertEqual(self.sql("SHOW TABLES;"), "t")
 
     def test_data_restored(self) -> None:
         self.assertEqual(restored_mariadb_value(self), "ok")

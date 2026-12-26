@@ -27,6 +27,7 @@ from typing import TYPE_CHECKING
 from baudolo.restore.dumpfile import open_dump
 from baudolo.restore.run import docker_exec
 
+from .statements import mark_top_level
 from .version import guard
 
 if TYPE_CHECKING:
@@ -98,7 +99,9 @@ def dump_inventory(sql_path: str) -> tuple[list[str], list[str]]:
     databases: list[str] = []
     roles: list[str] = []
     with open_dump(sql_path) as handle:
-        for raw in handle:
+        for raw, top in mark_top_level(handle):
+            if not top:
+                continue
             line = raw.decode("utf-8", "replace")
             for pattern, sink, read in (
                 (_CREATE_DATABASE, databases, _first_identifier),
@@ -121,7 +124,7 @@ def preclean_sql() -> str:
 
 
 def instance_databases(container: str, user: str, docker_env: dict) -> list[str]:
-    """The instance's own databases, templates and control database aside."""
+    """The databases of the instance that initdb did not create."""
     listed = docker_exec(
         container,
         [
@@ -130,17 +133,18 @@ def instance_databases(container: str, user: str, docker_env: dict) -> list[str]
             user,
             "-d",
             CONTROL_DB,
+            "-0",
             "-tAc",
             (
-                "SELECT datname FROM pg_database "
-                "WHERE NOT datistemplate AND datname <> current_database()"
+                "SELECT datname FROM pg_database WHERE datname "
+                "NOT IN ('template0', 'template1', current_database())"
             ),
         ],
         capture=True,
         docker_env=docker_env,
     ).stdout
     text = listed.decode() if isinstance(listed, bytes) else listed
-    return [name for name in text.split() if name]
+    return [name for name in text.split("\0") if name]
 
 
 def assert_instance_matches_dump(
@@ -190,9 +194,9 @@ def filter_own_role_creation(lines: Iterable[bytes], user: str) -> Iterator[byte
     Yields:
         Every line except that one CREATE.
     """
-    for line in lines:
+    for line, top in mark_top_level(lines):
         found = _CREATE_ROLE.match(line)
-        if found and found.group(1).decode() == user:
+        if top and found and found.group(1).decode() == user:
             continue
         yield line
 
@@ -232,6 +236,7 @@ def restore_cluster_sql(
             container=container,
             user=user,
             password=password,
+            client=["psql", "-d", CONTROL_DB],
         )
 
     docker_env = {"PGPASSWORD": password}

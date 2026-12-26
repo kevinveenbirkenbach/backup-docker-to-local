@@ -1,5 +1,42 @@
 # Changelog
 
+## [8.0.5] - 2026-12-24
+
+Changed:
+
+- Backup: a run that saved no volume leaves its generation without a stamp
+- Image: a weekly rebuild of the stable image waits for a running publication
+- Image: newer Python base image
+
+Fixed:
+
+- Backup: a generation with a failed volume gets no stamp any more
+- Restore: *--empty* also replaces the objects of a second role of the app login
+- Restore: *--empty* also replaces aggregates, operators and range types
+- Restore: *--empty* keeps a schema that hosts an extension, and the extension
+- Restore: *--empty* quotes the table names of a MariaDB database
+- Restore: *--empty* stops at a MariaDB table with a backslash in its name
+- Restore: the version check no longer needs a database named after the login
+- Restore: *--empty* also replaces large objects
+- Restore: *--empty* works with a fixed search path and character set
+- Restore: text inside a dump is no longer taken for a statement of the dump
+- Backup: a copy that rsync could only make in part counts as failed
+- Backup: containers start again after a failed copy
+- Restore: *cluster --empty* also works after a login marked a template database
+- Backup: a folder that replaced a symlink is copied from the volume
+- Restore: *--empty* creates each dropped schema of the backup again
+- Restore: *cluster --empty* checks *template1* before it drops a database
+- Restore: *cluster --empty* also drops what depends on the objects of a login
+- Backup: a failed copy no longer stops the backup of the other volumes
+- Backup: a container that does not start again no longer ends the run
+- Backup: a store that docker unmounts on stop keeps its live copy
+- Backup: a volume whose own store is not mounted is left out with a warning
+- Docs: a warning about the restore of a whole PostgreSQL server
+
+Contributors:
+
+- [Kevin Veen-Birkenbach](https://veen.world): backup fix, image
+
 ## [8.0.4] - 2026-12-12
 
 Changed:

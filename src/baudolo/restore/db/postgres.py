@@ -7,41 +7,85 @@ from typing import TYPE_CHECKING
 from baudolo.restore.dumpfile import open_dump
 from baudolo.restore.run import docker_exec
 
+from .statements import mark_top_level
 from .version import guard
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator
+    from typing import IO
 
 _SUPERUSER_ONLY_PREFIXES = (b"COMMENT ON EXTENSION", b"ALTER DEFAULT PRIVILEGES")
+_CREATE_SCHEMA = b"CREATE SCHEMA "
 _EMPTY_PRECLEAN_SQL = Path(__file__).parent / "empty_preclean.sql"
+_OWNED_SCHEMAS_SQL = Path(__file__).parent / "owned_schemas.sql"
 
 
-def filter_superuser_only_lines(lines: Iterable[bytes]) -> Iterator[bytes]:
-    """Drop superuser-only statements an app-level psql replay cannot run.
+def _accept_existing(statement: bytes, owned: frozenset[bytes]) -> bytes:
+    """
+    Args:
+        statement: a whole CREATE SCHEMA statement with its trailing newline.
+        owned: the CREATE SCHEMA statements of the schemas the login owns.
+
+    Returns:
+        The statement, accepting an existing schema when the login owns it.
+    """
+    if statement.rstrip(b"\r\n") not in owned:
+        return statement
+    return b"CREATE SCHEMA IF NOT EXISTS " + statement[len(_CREATE_SCHEMA) :]
+
+
+def filter_superuser_only_lines(
+    lines: Iterable[bytes], owned: frozenset[bytes]
+) -> Iterator[bytes]:
+    """Fit a dump to the replay by an app login.
 
     Args:
         lines: dump lines including their trailing newlines.
+        owned: the CREATE SCHEMA statements of the schemas the login owns.
+            They accept an existing schema, because one may be there already.
 
     Yields:
-        Every line except top-level statements starting with a superuser-only
-        prefix. Lines inside COPY ... FROM stdin data blocks are passed
-        through untouched: a data row may legally start with the same bytes,
-        and dropping it would silently corrupt the restored table.
+        Every line except those of top-level statements starting with a
+        superuser-only prefix. Function bodies, literals and COPY data are
+        passed through untouched: they may legally hold the same bytes.
     """
-    in_copy = False
-    for line in lines:
-        if in_copy:
-            yield line
-            if line.rstrip(b"\r\n") == b"\\.":
-                in_copy = False
+    dropping = False
+    schema = b""
+    for line, top in mark_top_level(lines):
+        if top:
+            if schema:
+                yield _accept_existing(schema, owned)
+                schema = b""
+            dropping = line.startswith(_SUPERUSER_ONLY_PREFIXES)
+        if dropping:
             continue
-        if line.startswith(b"COPY ") and line.rstrip(b"\r\n").endswith(b"FROM stdin;"):
-            in_copy = True
-            yield line
-            continue
-        if line.startswith(_SUPERUSER_ONLY_PREFIXES):
+        if schema or (top and line.startswith(_CREATE_SCHEMA)):
+            schema += line
             continue
         yield line
+    if schema:
+        yield _accept_existing(schema, owned)
+
+
+def _owned_schemas(
+    container: str, login: list[str], docker_env: dict[str, str]
+) -> frozenset[bytes]:
+    listed = docker_exec(
+        container,
+        ["psql", "-qtA0", "-v", "ON_ERROR_STOP=1", *login],
+        stdin=_OWNED_SCHEMAS_SQL.read_bytes(),
+        capture=True,
+        docker_env=docker_env,
+    )
+    return frozenset(filter(None, listed.stdout.split(b"\0")))
+
+
+def _prepare(dump: IO[bytes], owned: frozenset[bytes], prepared: IO[bytes]) -> None:
+    dump.seek(0)
+    prepared.seek(0)
+    prepared.writelines(filter_superuser_only_lines(dump, owned))
+    prepared.truncate()
+    prepared.seek(0)
 
 
 def restore_postgres_sql(
@@ -64,38 +108,31 @@ def restore_postgres_sql(
             container=container,
             user=user,
             password=password,
+            client=["psql", "-d", db_name],
         )
 
     docker_env = {"PGPASSWORD": password}
+    login = ["-U", user, "-d", db_name]
+    owned = _owned_schemas(container, login, docker_env)
 
     # Filter into a spooled temp file instead of building the whole dump in
     # memory: production dumps reach many GB and the previous read/splitlines/
     # join needed roughly three times the dump size in RSS.
-    with open_dump(sql_path) as src, tempfile.TemporaryFile() as filtered:
-        for line in filter_superuser_only_lines(src):
-            filtered.write(line)
-        filtered.seek(0)
+    with open_dump(sql_path) as dump, tempfile.TemporaryFile() as filtered:
+        _prepare(dump, owned, filtered)
         if empty:
-            with _EMPTY_PRECLEAN_SQL.open(encoding="utf-8") as preclean:
-                drop_sql = preclean.read()
             docker_exec(
                 container,
-                ["psql", "-v", "ON_ERROR_STOP=1", "-U", user, "-d", db_name],
-                stdin=drop_sql.encode(),
+                ["psql", "-v", "ON_ERROR_STOP=1", *login],
+                stdin=_EMPTY_PRECLEAN_SQL.read_bytes(),
                 docker_env=docker_env,
             )
+            remaining = _owned_schemas(container, login, docker_env)
+            if remaining != owned:
+                _prepare(dump, remaining, filtered)
         docker_exec(
             container,
-            [
-                "psql",
-                "--single-transaction",
-                "-v",
-                "ON_ERROR_STOP=1",
-                "-U",
-                user,
-                "-d",
-                db_name,
-            ],
+            ["psql", "--single-transaction", "-v", "ON_ERROR_STOP=1", *login],
             stdin=filtered,
             docker_env=docker_env,
         )

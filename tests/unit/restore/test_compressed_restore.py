@@ -136,7 +136,7 @@ class TestReplayFeedsSql(DumpCase):
                     empty=False,
                     check_version=False,
                 )
-                self.assertEqual(fed, [SQL])
+                self.assertEqual(fed[1:], [SQL])
 
     def test_mariadb_streams_decompressed_sql(self):
         fed = []
@@ -197,6 +197,41 @@ class TestReplayFeedsSql(DumpCase):
         self.assertEqual(caught.exception.returncode, 3)
 
 
+class TestSchemaListAfterThePreclean(DumpCase):
+    def replayed(self, *listed: bytes) -> bytes:
+        lists = iter(listed)
+        stdins = []
+        dump = b"CREATE SCHEMA gone;\nCREATE SCHEMA kept;\n"
+        path = write(self.dir, "x.backup.sql.gz", gzip.compress(dump))
+
+        def answer(_container, _argv, *, stdin, capture=False, **_kwargs):
+            if capture:
+                return MagicMock(stdout=next(lists))
+            Path(path).unlink(missing_ok=True)
+            stdins.append(stdin if isinstance(stdin, bytes) else stdin.read())
+            return MagicMock()
+
+        with patch.object(pg_mod, "docker_exec", side_effect=answer):
+            pg_mod.restore_postgres_sql(
+                container="db",
+                db_name="app",
+                user="app",
+                password="pw",
+                sql_path=path,
+                empty=True,
+                check_version=False,
+            )
+        return stdins[-1]
+
+    def test_a_dropped_schema_is_created_again_from_a_dump_removed_meanwhile(self):
+        self.assertEqual(
+            self.replayed(
+                b"CREATE SCHEMA gone;\0CREATE SCHEMA kept;\0", b"CREATE SCHEMA kept;\0"
+            ),
+            b"CREATE SCHEMA gone;\nCREATE SCHEMA IF NOT EXISTS kept;\n",
+        )
+
+
 class TestCorruptionStopsBeforeDestroying(DumpCase):
     def truncated(self) -> str:
         packed = gzip.compress(SQL * 500)
@@ -204,7 +239,9 @@ class TestCorruptionStopsBeforeDestroying(DumpCase):
 
     def test_postgres_runs_no_preclean_on_a_truncated_dump(self):
         with (
-            patch.object(pg_mod, "docker_exec") as exec_,
+            patch.object(
+                pg_mod, "docker_exec", return_value=MagicMock(stdout=b"")
+            ) as exec_,
             self.assertRaises(EOFError),
         ):
             pg_mod.restore_postgres_sql(
@@ -216,7 +253,10 @@ class TestCorruptionStopsBeforeDestroying(DumpCase):
                 empty=True,
                 check_version=False,
             )
-        exec_.assert_not_called()
+        read_only = pg_mod._OWNED_SCHEMAS_SQL.read_bytes()
+        self.assertEqual(
+            [c.kwargs["stdin"] for c in exec_.mock_calls if c.args], [read_only]
+        )
 
     def test_mariadb_drops_nothing_on_a_truncated_dump(self):
         with (

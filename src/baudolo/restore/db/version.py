@@ -23,11 +23,13 @@ with the cluster banner and the roles section, and the first
 
 from __future__ import annotations
 
-import io
 import re
+from itertools import islice
 
 from baudolo.restore.dumpfile import open_dump
 from baudolo.restore.run import docker_exec, stdout_of
+
+from .statements import mark_top_level
 
 SCAN_LINES = 2000
 DUMP_VERSION = {
@@ -70,15 +72,10 @@ def dump_version(sql_path: str, engine: str) -> str:
         VersionMismatchError: no version line within the first ``SCAN_LINES``.
     """
     pattern = DUMP_VERSION[engine]
-    with io.TextIOWrapper(
-        open_dump(sql_path), encoding="utf-8", errors="replace"
-    ) as handle:
-        for _ in range(SCAN_LINES):
-            line = handle.readline()
-            if not line:
-                break
-            found = pattern.search(line)
-            if found:
+    with open_dump(sql_path) as handle:
+        for line, top in islice(mark_top_level(handle), SCAN_LINES):
+            found = pattern.search(line.decode("utf-8", "replace"))
+            if top and found:
                 return found.group(1)
     raise VersionMismatchError(
         f"{sql_path} carries no {engine} version header in its first {SCAN_LINES} lines"
@@ -86,14 +83,23 @@ def dump_version(sql_path: str, engine: str) -> str:
 
 
 def server_version(
-    container: str, engine: str, user: str, password: str, client: str = ""
+    container: str, engine: str, user: str, password: str, client: list[str]
 ) -> str:
-    """Ask the running engine which version it is."""
+    """Ask the running engine which version it is.
+
+    Args:
+        container: the database container.
+        engine: ``postgres`` or ``mariadb``.
+        user: the login that asks.
+        password: its password.
+        client: the client command, for postgres with the database to
+            connect to: psql otherwise picks one named after the login.
+    """
     if engine == "postgres":
         return stdout_of(
             docker_exec(
                 container,
-                ["psql", "-U", user, "-tAc", "SHOW server_version"],
+                [*client, "-U", user, "-tAc", "SHOW server_version"],
                 capture=True,
                 docker_env={"PGPASSWORD": password},
             )
@@ -102,7 +108,7 @@ def server_version(
         docker_exec(
             container,
             [
-                client or "mariadb",
+                *client,
                 "-u",
                 user,
                 "-N",
@@ -141,7 +147,7 @@ def guard(
     container: str,
     user: str,
     password: str,
-    client: str = "",
+    client: list[str],
 ) -> None:
     """Compare the dump's origin against the running engine before replaying."""
     dumped = dump_version(sql_path, engine)

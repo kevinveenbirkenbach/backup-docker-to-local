@@ -88,8 +88,36 @@ class TestE2EPostgresClusterRestore(unittest.TestCase):
             / f"{cls.pg_container}{CLUSTER_SUFFIX}"
         )
 
+        cls._restore_over_what_a_login_left()
+        cls._restore_without_template1()
+        cls._restore_beside_a_foreign_database()
+
+    @classmethod
+    def _restore_over_what_a_login_left(cls) -> None:
+        cls._psql("postgres", "ALTER DATABASE first WITH IS_TEMPLATE true")
+        cls._psql(
+            "template1", "SET ROLE app; SELECT lo_from_bytea(4711, 'left by app');"
+        )
+        cls._psql("postgres", "GRANT CREATE ON SCHEMA public TO app")
+        cls._psql(
+            "postgres",
+            "SET ROLE app; CREATE TYPE left_by_app AS ENUM ('x'); "
+            "CREATE CAST (left_by_app AS int) WITH INOUT;",
+        )
         run(cls._restore_argv(), stdin_text="pgpw")
 
+    @classmethod
+    def _restore_without_template1(cls) -> None:
+        cls._psql("postgres", "ALTER DATABASE template1 WITH ALLOW_CONNECTIONS false")
+        cls.closed = run(cls._restore_argv(), check=False, stdin_text="pgpw")
+        cls.after_closed = cls._psql(
+            "postgres",
+            "SELECT datname FROM pg_database WHERE datname IN ('first','second') ORDER BY 1",
+        ).split()
+        cls._psql("postgres", "ALTER DATABASE template1 WITH ALLOW_CONNECTIONS true")
+
+    @classmethod
+    def _restore_beside_a_foreign_database(cls) -> None:
         for statement in SIBLING_SQL:
             cls._psql("postgres", statement)
         cls._psql("sibling", SIBLING_PAYLOAD)
@@ -140,6 +168,25 @@ class TestE2EPostgresClusterRestore(unittest.TestCase):
 
     def test_the_preclean_really_dropped_a_populated_cluster(self) -> None:
         self.assertEqual(self._psql("first", "SELECT v FROM t"), "first-payload")
+
+    def test_what_a_login_left_in_template1_did_not_stop_the_restore(self) -> None:
+        self.assertEqual(
+            self._psql("template1", "SELECT count(*) FROM pg_largeobject_metadata"),
+            "0",
+        )
+
+    def test_a_cast_on_the_type_of_a_login_did_not_stop_the_restore(self) -> None:
+        self.assertEqual(
+            self._psql(
+                "postgres", "SELECT count(*) FROM pg_type WHERE typname = 'left_by_app'"
+            ),
+            "0",
+        )
+
+    def test_a_closed_template1_stops_the_restore_before_any_drop(self) -> None:
+        self.assertNotEqual(self.closed.returncode, 0, self.closed.stdout)
+        self.assertIn("template1", self.closed.stderr)
+        self.assertEqual(self.after_closed, ["first", "second"])
 
     def test_a_second_empty_is_refused_once_a_foreign_database_exists(self) -> None:
         self.assertNotEqual(self.refused.returncode, 0, self.refused.stdout)

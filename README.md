@@ -63,7 +63,10 @@ touches the disk. Generations written before compression hold
   Logical backup namespace (project / stack)
 
 * `<timestamp>`
-  Backup generation (`YYYYMMDDHHMMSS`)
+  Backup generation (`YYYYMMDDHHMMSS`). It carries the `dirval` stamp only when
+  the run backed up at least one volume and none failed. A generation without a
+  stamp is not complete; when the run reached its end, `manifest.json` names the
+  volumes it saved.
 
 * `<volume-name>`
   Docker volume name
@@ -122,6 +125,10 @@ Each database definition provides:
 This information is used by `baudolo` to execute
 `pg_dump`, `pg_dumpall`, or `mariadb-dump`.
 
+> ⚠️ The `databases.csv` holds passwords, and a backup holds all data. New files
+> and folders get the default rights of your shell, so other accounts of the host
+> can often read them. Run `umask 077` before `baudolo-seed` and `baudolo`.
+
 ## 💾 Running a Backup
 
 ```bash
@@ -146,6 +153,24 @@ baudolo \
 | `--repo-name`   | Backup namespace under machine hash (required) |
 | `--databases-csv`| Path to `databases.csv` (required)         |
 
+### Volumes with a store of their own
+
+Docker mounts the store of an NFS volume, of a bind device or of a volume plugin
+only while a container uses the volume.
+
+- When the stop of its containers unmounts the store, the backup keeps the copy
+  it made while they ran, and prints a warning. Files that were written during
+  this copy may not fit together.
+- A volume whose store is not mounted, or is empty, is not in the generation. A
+  warning names it. Start a container that uses the volume, then back up again.
+- Such a volume fails when the backup stopped its containers for another volume
+  and they do not run again, as with `--shutdown`.
+
+### When a volume fails
+
+The backup leaves the volume out, goes on with the others and ends with an
+error. The generation gets no stamp.
+
 ## ♻️ Restore Operations
 
 ### Restore Volume Files
@@ -166,6 +191,7 @@ baudolo-restore files \
   target-volume \
   <machine-hash> \
   <version> \
+  --repo-name my-repo \
   --source-volume source-volume
 ```
 
@@ -176,6 +202,7 @@ baudolo-restore postgres \
   my-volume \
   <machine-hash> \
   <version> \
+  --repo-name my-repo \
   --container postgres \
   --db-name appdb \
   --db-password-stdin \
@@ -186,6 +213,54 @@ baudolo-restore postgres \
 `--db-password <value>` still works but warns: it is visible in the process
 list.
 
+`--empty` first drops the tables, functions, types, large objects and schemas of
+that database that belong to the login or to a role whose rights it inherits. A
+superuser drops only its own objects, so restore an app with the login of that
+app.
+
+- A schema of these roles goes with everything in it, also objects of others.
+  Only a schema that hosts an extension stays, together with the extension and
+  the objects of others.
+- What depends on a dropped object goes too, for example a view of another role.
+- The schema of an unrelated role stays, with the objects of the login in it. If
+  the backup holds this schema, the restore stops, with the other objects already
+  dropped.
+
+The backup of a single database holds no owners and no access rights: what comes
+back belongs to the login. PostgreSQL lets every login call a new function. Where
+the app had closed one, run `REVOKE EXECUTE ON FUNCTION ... FROM PUBLIC` again.
+
+### Restore a whole PostgreSQL server
+
+A row with the database `*` in the `databases.csv` saves all databases and logins
+of a server in one dump.
+
+```bash
+baudolo-restore cluster \
+  my-volume \
+  <machine-hash> \
+  <version> \
+  --repo-name my-repo \
+  --container postgres \
+  --instance postgres \
+  --db-user postgres \
+  --db-password-stdin \
+  --empty < password-file
+```
+
+`--empty` first drops the databases and logins of the server. Only the databases
+`postgres`, `template0` and `template1`, the login given with `--db-user` and the
+roles PostgreSQL brings along stay. In `postgres` and `template1` it drops what
+the other logins own there, with everything that depends on it. It refuses when
+the server has a database that the backup does not hold, or when `template1`
+accepts no connections. Stop everything that creates databases or logins on the
+server first: what appears after this check is dropped as well.
+
+> ⚠️ The restore runs as the superuser, also while it loads the tables of the
+> other logins. A table can carry a function of its owner that runs at this
+> moment. Use this restore only when you trust every login in the backup, and
+> otherwise save and restore each database with its own login.
+
 ### Restore MariaDB / MySQL
 
 ```bash
@@ -193,6 +268,7 @@ baudolo-restore mariadb \
   my-volume \
   <machine-hash> \
   <version> \
+  --repo-name my-repo \
   --container mariadb \
   --db-name shopdb \
   --db-password-stdin \

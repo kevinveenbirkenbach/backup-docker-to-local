@@ -1,6 +1,6 @@
 import unittest
 
-from .helpers import (
+from tests.e2e.helpers import (
     POSTGRES_DATA_DIR,
     POSTGRES_IMAGE,
     backup_run,

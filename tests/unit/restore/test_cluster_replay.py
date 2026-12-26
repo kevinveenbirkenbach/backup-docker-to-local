@@ -60,13 +60,6 @@ class TestClusterReplay(unittest.TestCase):
         self.assertIn("DROP OWNED BY", preclean)
         self.assertIn("ORDER BY phase", preclean)
 
-    def test_the_preclean_spares_what_no_dump_recreates(self) -> None:
-        preclean = self._replay(empty=True)[0][1].decode()
-        self.assertIn("NOT datistemplate", preclean)
-        self.assertIn("datname <> current_database()", preclean)
-        self.assertIn("starts_with(rolname, 'pg_')", preclean)
-        self.assertIn("rolname <> current_user", preclean)
-
     def test_only_the_connecting_role_loses_its_create(self) -> None:
         # Captured from pg_dumpall 17.
         dump = [
@@ -84,6 +77,12 @@ class TestClusterReplay(unittest.TestCase):
             sum(1 for line in kept if line.startswith(b"ALTER ROLE postgres")),
             1,
             "the ALTER re-applies the superuser's attributes and password",
+        )
+
+    def test_a_literal_that_names_the_connecting_role_is_kept(self) -> None:
+        dump = [b"COMMENT ON ROLE app IS '\n", b"CREATE ROLE postgres;\n", b"';\n"]
+        self.assertEqual(
+            list(cluster_mod.filter_own_role_creation(dump, "postgres")), dump
         )
 
     def test_a_quoted_connecting_role_is_matched_too(self) -> None:
