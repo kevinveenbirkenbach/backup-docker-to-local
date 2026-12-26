@@ -155,6 +155,7 @@ class TestBackupDispatch(unittest.TestCase):
                 ),
                 dumps_mod.VolumeOutcome(database=False, dumped=False, engine=None),
             )
+        self.assertEqual(probe.calls, [])
 
 
 if __name__ == "__main__":

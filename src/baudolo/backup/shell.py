@@ -11,6 +11,7 @@ import gzip
 import os
 import subprocess
 import tempfile
+import threading
 import zlib
 from functools import partial
 from pathlib import Path
@@ -22,6 +23,8 @@ if TYPE_CHECKING:
 GZIP_LEVEL = 6
 READ_BYTES = 1 << 20
 SYNC_BYTES = 1 << 16
+PROBE_SECONDS = 60
+PROBE_STDERR_BYTES = 1 << 16
 
 
 class BackupError(Exception):
@@ -76,6 +79,42 @@ def execute_shell_command(
     if process.returncode != 0:
         _fail(command, process.returncode, out, err)
     return [line.decode("utf-8") for line in out.splitlines()]
+
+
+def execute_probe(command: Sequence[str]) -> None:
+    """
+    Args:
+        command: argv, the program first.
+
+    Raises:
+        BackupError: the program exited non-zero, or did not end within
+            PROBE_SECONDS.
+    """
+    command = list(command)
+    print(" ".join(command), flush=True)
+    process = subprocess.Popen(
+        command, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE
+    )
+    expired = threading.Event()
+
+    def stop() -> None:
+        expired.set()
+        process.kill()
+
+    timer = threading.Timer(PROBE_SECONDS, stop)
+    timer.start()
+    try:
+        err = process.stderr.read(PROBE_STDERR_BYTES)
+        process.stderr.close()
+        returncode = process.wait()
+    finally:
+        timer.cancel()
+    if expired.is_set() and returncode != 0:
+        raise BackupError(
+            f"Command did not end within {PROBE_SECONDS} s: {' '.join(command)}"
+        )
+    if returncode != 0:
+        _fail(command, returncode, b"", err)
 
 
 def is_sync_point(piece: bytes) -> bool:

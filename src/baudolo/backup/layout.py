@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import pathlib
-import shutil
+import sys
 
 from dirval import create_stamp_file
 
@@ -49,7 +49,15 @@ def discard_volume_directory(volume_dir: str) -> None:
         volume_dir: the directory of a volume whose backup failed; neither a
             restore nor a later ``--link-dest`` may find its partial dump.
     """
-    shutil.rmtree(volume_dir)
+    try:
+        execute_shell_command(["rm", "-rf", "--", volume_dir])
+    except BackupError as error:
+        print(
+            f"ERROR: {volume_dir} could not be removed. Do not restore from it; "
+            f"remove it by hand.\n{error}",
+            file=sys.stderr,
+            flush=True,
+        )
 
 
 def write_manifest(version_dir: str, volumes: dict[str, dict[str, bool]]) -> str:

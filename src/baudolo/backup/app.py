@@ -43,17 +43,30 @@ if TYPE_CHECKING:
 
 def finish_generation(
     version_dir: str, outcomes: dict[str, VolumeOutcome], failed: list[str]
-) -> None:
+) -> bool:
     """
     Args:
         version_dir: the generation directory.
         outcomes: per volume name, what the run captured of it.
         failed: names of the volumes whose backup failed.
+
+    Returns:
+        False when the stamp was due and could not be written.
     """
     write_manifest(version_dir, outcomes)
     if outcomes and not failed:
-        stamp_directory(version_dir)
-        return
+        try:
+            stamp_directory(version_dir)
+        except (OSError, ValueError, RecursionError) as error:
+            print(
+                f"ERROR: {version_dir} gets no stamp, because a file in it could "
+                "not be hashed. Fix the cause below and run the backup again.\n"
+                f"{error}",
+                file=sys.stderr,
+                flush=True,
+            )
+            return False
+        return True
 
     reason = "a volume failed" if failed else "no volume was backed up"
     print(
@@ -61,6 +74,7 @@ def finish_generation(
         file=sys.stderr,
         flush=True,
     )
+    return True
 
 
 @dataclass(frozen=True)
@@ -192,11 +206,18 @@ def back_up_volume(
         containers: the containers using the volume.
 
     Returns:
-        What was captured, or None when the volume shows nothing to capture.
+        What was captured, or None when nothing of the volume is to be kept.
 
     Raises:
         BackupError: the dump or the copy failed.
     """
+    if volume_is_fully_ignored(containers, run.args.images_no_backup_required):
+        print(
+            f"Skipping volume '{volume_name}' entirely (all linked containers are ignored).",
+            flush=True,
+        )
+        return None
+
     outcome = VolumeOutcome(database=False, dumped=False)
     if not run.args.only_files:
         outcome = backup_dumps_for_volume(
@@ -315,14 +336,6 @@ def main() -> int:
                 continue
 
             containers = containers_using_volume(volume_name)
-
-            if volume_is_fully_ignored(containers, args.images_no_backup_required):
-                print(
-                    f"Skipping volume '{volume_name}' entirely (all linked containers are ignored).",
-                    flush=True,
-                )
-                continue
-
             vol_dir = create_volume_directory(version_dir, volume_name)
 
             try:
@@ -343,9 +356,11 @@ def main() -> int:
                 continue
             outcomes[volume_name] = outcome
 
-    finish_generation(version_dir, outcomes, failed)
+    stamped = finish_generation(version_dir, outcomes, failed)
     print("Finished volume backups.", flush=True)
 
     print("Handling Docker Compose services...", flush=True)
     skipped = handle_docker_compose_services(args.compose_dir, restartable)
-    return report_problems(version_dir, failed, skipped, run.not_started)
+    return report_problems(version_dir, failed, skipped, run.not_started) or int(
+        not stamped
+    )

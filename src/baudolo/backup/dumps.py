@@ -73,10 +73,10 @@ def backup_mariadb_or_postgres(
     database_containers: list[str],
 ) -> VolumeOutcome:
     """What this container contributes to its volume's outcome."""
+    if get_instance(container, database_containers) is None:
+        return VolumeOutcome(database=False, dumped=False)
     engine = container_engine(container)
     if engine is None:
-        return VolumeOutcome(database=False, dumped=False)
-    if get_instance(container, database_containers) is None:
         return VolumeOutcome(database=False, dumped=False)
     db_type, dump_tool = engine
     dumped = backup_database(

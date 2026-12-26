@@ -171,6 +171,12 @@ only while a container uses the volume.
 The backup leaves the volume out, goes on with the others and ends with an
 error. The generation gets no stamp.
 
+- The check for a database program in a container is stopped after 60 seconds,
+  and its volume fails.
+- A file that `dirval` cannot hash, for example one whose name is not valid
+  UTF-8, leaves the generation without a stamp. All volumes are still saved,
+  and the run ends with an error.
+
 ## ♻️ Restore Operations
 
 ### Restore Volume Files
