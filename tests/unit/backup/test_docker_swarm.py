@@ -1,3 +1,4 @@
+import re
 import unittest
 from unittest.mock import patch
 
@@ -40,6 +41,43 @@ class TestIsSwarmTask(unittest.TestCase):
         # report green without the stop guarantee.
         with self.assertRaises(BackupError):
             docker_mod.is_swarm_task("still-here")
+
+
+def daemon_with(*names: str):
+    """
+    Args:
+        names: the containers it knows; it inspects none of them.
+
+    Returns:
+        A stand-in for ``execute_shell_command`` that reads a name filter as a
+        pattern, as docker does.
+    """
+
+    def run(command: list[str]) -> list[str]:
+        if command[1] != "ps":
+            raise BackupError("No such container", 1)
+        patterns = [arg[len("name=") :] for arg in command if arg.startswith("name=")]
+        return [n for n in names if all(re.search(p, n) for p in patterns)]
+
+    return run
+
+
+class TestRemovedContainer(unittest.TestCase):
+    def test_a_similar_name_does_not_stand_in_for_a_removed_container(self) -> None:
+        for other in ("app-1", "app.10", "my-app.1"):
+            with (
+                self.subTest(other=other),
+                patch.object(docker_mod, "execute_shell_command", daemon_with(other)),
+            ):
+                self.assertTrue(docker_mod.is_swarm_task("app.1"))
+
+    def test_a_container_that_is_still_there_is_found_among_similar_ones(self) -> None:
+        daemon = daemon_with("app-1", "app.1")
+        with (
+            patch.object(docker_mod, "execute_shell_command", daemon),
+            self.assertRaises(BackupError),
+        ):
+            docker_mod.is_swarm_task("app.1")
 
 
 class TestFilterStoppable(unittest.TestCase):

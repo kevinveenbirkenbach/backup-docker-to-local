@@ -11,7 +11,11 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from .cli import parse_args
-from .compose import compose_projects_with_containers, handle_docker_compose_services
+from .compose import (
+    compose_projects_with_containers,
+    handle_docker_compose_services,
+    projects_left_down,
+)
 from .docker import (
     change_containers_status,
     containers_using_volume,
@@ -51,22 +55,22 @@ def finish_generation(
         failed: names of the volumes whose backup failed.
 
     Returns:
-        False when the stamp was due and could not be written.
+        False when the manifest, or a stamp that was due, could not be written.
     """
-    write_manifest(version_dir, outcomes)
-    if outcomes and not failed:
-        try:
+    try:
+        write_manifest(version_dir, outcomes)
+        if outcomes and not failed:
             stamp_directory(version_dir)
-        except (OSError, ValueError, RecursionError) as error:
-            print(
-                f"ERROR: {version_dir} gets no stamp, because a file in it could "
-                "not be hashed. Fix the cause below and run the backup again.\n"
-                f"{error}",
-                file=sys.stderr,
-                flush=True,
-            )
-            return False
-        return True
+            return True
+    except (OSError, ValueError, RecursionError) as error:
+        print(
+            f"ERROR: {version_dir} gets no stamp, because a file in it could not "
+            "be hashed, or its manifest or stamp could not be written. Fix the "
+            f"cause below and run the backup again.\n{error}",
+            file=sys.stderr,
+            flush=True,
+        )
+        return False
 
     reason = "a volume failed" if failed else "no volume was backed up"
     print(
@@ -255,6 +259,33 @@ def back_up_volume(
     return outcome
 
 
+def restart_projects(run: Run, restartable: list[str], *, stamped: bool) -> list[str]:
+    """
+    Args:
+        run: the backup run.
+        restartable: the projects chosen for a hard restart.
+        stamped: what ``finish_generation`` returned; after False only a project
+            with a container that is down is restarted, and the others are named
+            on stderr.
+
+    Returns:
+        The projects whose hard restart failed or was skipped.
+    """
+    print("Handling Docker Compose services...", flush=True)
+    due = restartable
+    if not stamped:
+        due = projects_left_down(run.args.compose_dir, restartable)
+        spared = [name for name in restartable if name not in due]
+        if spared:
+            print(
+                f"WARNING: no hard restart of {', '.join(spared)}, because the "
+                "generation got no stamp. No container of them is down.",
+                file=sys.stderr,
+                flush=True,
+            )
+    return handle_docker_compose_services(run.args.compose_dir, due)
+
+
 def report_problems(
     version_dir: str, failed: list[str], skipped: list[str], not_started: list[str]
 ) -> int:
@@ -262,7 +293,7 @@ def report_problems(
     Args:
         version_dir: the generation directory.
         failed: names of the volumes whose backup failed.
-        skipped: names of the projects that were not hard-restarted.
+        skipped: names of the projects whose hard restart failed or was skipped.
         not_started: names of the containers that did not start after a copy.
 
     Returns:
@@ -278,9 +309,9 @@ def report_problems(
         )
     if skipped:
         print(
-            f"ERROR: {len(skipped)} project(s) could not be locked and were not "
-            f"hard-restarted: {', '.join(skipped)}. Repair the cause "
-            "printed with each of them above, then run the backup again.",
+            f"ERROR: the hard restart of {len(skipped)} project(s) failed: "
+            f"{', '.join(skipped)}. Repair the cause printed with each of them "
+            "above, then run the backup again.",
             file=sys.stderr,
             flush=True,
         )
@@ -293,6 +324,54 @@ def report_problems(
             flush=True,
         )
     return 1 if failed or skipped or not_started else 0
+
+
+def back_up_volumes(
+    run: Run, version_dir: str
+) -> tuple[dict[str, VolumeOutcome], list[str]]:
+    """
+    Args:
+        run: the backup run.
+        version_dir: the generation directory.
+
+    Returns:
+        What was captured of each volume, and the names of the volumes that
+        failed.
+    """
+    outcomes: dict[str, VolumeOutcome] = {}
+    failed: list[str] = []
+    for volume_name in docker_volume_names():
+        print(f"Start backup routine for volume: {volume_name}", flush=True)
+
+        if volume_name in run.args.volumes_no_backup_required:
+            print(
+                f"Skipping volume '{volume_name}' entirely (declared no-backup).",
+                flush=True,
+            )
+            continue
+
+        vol_dir = None
+        try:
+            containers = containers_using_volume(volume_name)
+            vol_dir = create_volume_directory(version_dir, volume_name)
+            outcome = back_up_volume(run, volume_name, vol_dir, containers)
+        except (BackupError, OSError) as error:
+            if vol_dir is not None:
+                discard_volume_directory(vol_dir)
+            failed.append(volume_name)
+            print(
+                f"ERROR: backup of volume '{volume_name}' failed; it is "
+                "left out of this generation. Repair the cause below, then "
+                f"run the backup again.\n{error}",
+                file=sys.stderr,
+                flush=True,
+            )
+            continue
+        if outcome is None:
+            discard_volume_directory(vol_dir)
+            continue
+        outcomes[volume_name] = outcome
+    return outcomes, failed
 
 
 def main() -> int:
@@ -314,9 +393,6 @@ def main() -> int:
 
     print("💾 Start volume backups...", flush=True)
 
-    outcomes: dict[str, VolumeOutcome] = {}
-    failed: list[str] = []
-
     with ExitStack() as stack:
         resolve_source = None
         if args.snapshot:
@@ -325,42 +401,12 @@ def main() -> int:
             )
 
         run = Run(args, versions_dir, databases_df, resolve_source)
-        for volume_name in docker_volume_names():
-            print(f"Start backup routine for volume: {volume_name}", flush=True)
-
-            if volume_name in args.volumes_no_backup_required:
-                print(
-                    f"Skipping volume '{volume_name}' entirely (declared no-backup).",
-                    flush=True,
-                )
-                continue
-
-            containers = containers_using_volume(volume_name)
-            vol_dir = create_volume_directory(version_dir, volume_name)
-
-            try:
-                outcome = back_up_volume(run, volume_name, vol_dir, containers)
-            except BackupError as error:
-                discard_volume_directory(vol_dir)
-                failed.append(volume_name)
-                print(
-                    f"ERROR: backup of volume '{volume_name}' failed; it is "
-                    "left out of this generation. Repair the cause below, then "
-                    f"run the backup again.\n{error}",
-                    file=sys.stderr,
-                    flush=True,
-                )
-                continue
-            if outcome is None:
-                discard_volume_directory(vol_dir)
-                continue
-            outcomes[volume_name] = outcome
+        outcomes, failed = back_up_volumes(run, version_dir)
 
     stamped = finish_generation(version_dir, outcomes, failed)
     print("Finished volume backups.", flush=True)
 
-    print("Handling Docker Compose services...", flush=True)
-    skipped = handle_docker_compose_services(args.compose_dir, restartable)
+    skipped = restart_projects(run, restartable, stamped=stamped)
     return report_problems(version_dir, failed, skipped, run.not_started) or int(
         not stamped
     )

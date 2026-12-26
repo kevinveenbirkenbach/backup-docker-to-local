@@ -180,6 +180,19 @@ class TestE2EPostgresEmptySecondOwner(unittest.TestCase):
             self.psql("app", "SELECT queue.lowest(id) FROM queue.log;"), "1"
         )
 
+    def test_an_aggregate_and_a_range_type_are_replaced_twice_in_a_row(self) -> None:
+        for attempt in (1, 2):
+            with self.subTest(attempt=attempt):
+                self.psql("app", "INSERT INTO queue.log VALUES (0);")
+                restored = self.restore_over_the_populated_database("app")
+                self.assertEqual(restored.returncode, 0, restored.stderr)
+                self.assertEqual(
+                    self.psql("app", "SELECT queue.lowest(id) FROM queue.log;"), "1"
+                )
+                self.assertEqual(
+                    self.psql("app", "SELECT upper('[2,5)'::queue.span);"), "5"
+                )
+
     def test_a_superuser_does_not_take_the_objects_from_the_app(self) -> None:
         self.psql("app", "DELETE FROM public.jobs WHERE id = 1;")
         refused = self.restore_over_the_populated_database("postgres")

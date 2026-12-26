@@ -78,7 +78,7 @@ def execute_shell_command(
     out, err = process.communicate()
     if process.returncode != 0:
         _fail(command, process.returncode, out, err)
-    return [line.decode("utf-8") for line in out.splitlines()]
+    return [line.decode("utf-8", "backslashreplace") for line in out.splitlines()]
 
 
 def execute_probe(command: Sequence[str]) -> None:
