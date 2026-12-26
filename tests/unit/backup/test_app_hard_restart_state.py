@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 import threading
 import unittest
-from contextlib import nullcontext, redirect_stderr, redirect_stdout
+from contextlib import ExitStack, redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
@@ -20,8 +20,6 @@ from . import BASE_ARGV
 from .compose_fixture import setup_compose_dir
 
 ARGV = [*BASE_ARGV, "--hard-restart-projects", "mailu", "stalwart"]
-
-
 COMPOSE = "/usr/bin/compose"
 
 
@@ -196,6 +194,41 @@ def restart(
     return seen, out.getvalue(), done
 
 
+def restart_both(
+    *patches, fail_up: str = ""
+) -> tuple[list[str], list[tuple[str, str]]]:
+    """
+    Args:
+        patches: more patches to hold while both projects are handled.
+        fail_up: name of the project whose ``up`` fails.
+
+    Returns:
+        The projects whose hard restart failed or was skipped, and each compose
+        call as project and action.
+    """
+    seen: list[tuple[str, str]] = []
+
+    def fake_run(cmd, check):
+        seen.append((Path(cmd[2]).name, cmd[4]))
+        if seen[-1] == (fail_up, "up"):
+            raise subprocess.CalledProcessError(1, cmd)
+
+    with tempfile.TemporaryDirectory() as td, ExitStack() as stack:
+        setup_compose_dir(Path(td), "mailu")
+        setup_compose_dir(Path(td), "stalwart")
+        for patch in (
+            mock.patch.object(compose.shutil, "which", return_value=COMPOSE),
+            mock.patch.object(compose.subprocess, "run", new=fake_run),
+            mock.patch.object(compose, "wait_for_startup"),
+            redirect_stdout(io.StringIO()),
+            redirect_stderr(io.StringIO()),
+            *patches,
+        ):
+            stack.enter_context(patch)
+        skipped = compose.handle_docker_compose_services(td, ["mailu", "stalwart"])
+    return skipped, seen
+
+
 class TestHardRestartMarksItsOwnRun(unittest.TestCase):
     def test_the_mark_and_the_lock_span_down_and_up(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -286,11 +319,6 @@ class TestHardRestartMarksItsOwnRun(unittest.TestCase):
     def test_a_project_that_cannot_be_locked_is_reported_and_the_next_restarted(
         self,
     ) -> None:
-        seen: list[tuple[str, str]] = []
-
-        def fake_run(cmd, check):
-            seen.append((Path(cmd[2]).name, cmd[4]))
-
         real_open = os.open
 
         def refuse_mailu(path, flags, mode):
@@ -298,20 +326,9 @@ class TestHardRestartMarksItsOwnRun(unittest.TestCase):
                 raise PermissionError("read-only")
             return real_open(path, flags, mode)
 
-        with tempfile.TemporaryDirectory() as td:
-            setup_compose_dir(Path(td), "mailu")
-            setup_compose_dir(Path(td), "stalwart")
-            with (
-                mock.patch.object(compose.shutil, "which", return_value=COMPOSE),
-                mock.patch.object(compose.subprocess, "run", new=fake_run),
-                mock.patch.object(compose.os, "open", new=refuse_mailu),
-                mock.patch.object(compose, "wait_for_startup"),
-                redirect_stdout(io.StringIO()),
-                redirect_stderr(io.StringIO()),
-            ):
-                skipped = compose.handle_docker_compose_services(
-                    td, ["mailu", "stalwart"]
-                )
+        skipped, seen = restart_both(
+            mock.patch.object(compose.os, "open", new=refuse_mailu)
+        )
 
         self.assertEqual(skipped, ["mailu"])
         self.assertEqual(seen, [("stalwart", "down"), ("stalwart", "up")])
@@ -319,26 +336,7 @@ class TestHardRestartMarksItsOwnRun(unittest.TestCase):
     def test_a_failed_restart_is_reported_and_the_next_project_restarted(
         self,
     ) -> None:
-        seen: list[tuple[str, str]] = []
-
-        def fake_run(cmd, check):
-            seen.append((Path(cmd[2]).name, cmd[4]))
-            if seen[-1] == ("mailu", "up"):
-                raise subprocess.CalledProcessError(1, cmd)
-
-        with tempfile.TemporaryDirectory() as td:
-            setup_compose_dir(Path(td), "mailu")
-            setup_compose_dir(Path(td), "stalwart")
-            with (
-                mock.patch.object(compose.shutil, "which", return_value=COMPOSE),
-                mock.patch.object(compose.subprocess, "run", new=fake_run),
-                mock.patch.object(compose, "wait_for_startup"),
-                redirect_stdout(io.StringIO()),
-                redirect_stderr(io.StringIO()),
-            ):
-                skipped = compose.handle_docker_compose_services(
-                    td, ["mailu", "stalwart"]
-                )
+        skipped, seen = restart_both(fail_up="mailu")
 
         self.assertEqual(skipped, ["mailu"])
         self.assertIn(("stalwart", "up"), seen)
@@ -346,34 +344,14 @@ class TestHardRestartMarksItsOwnRun(unittest.TestCase):
     def test_a_mark_that_cannot_be_removed_still_restarts_the_next_project(
         self,
     ) -> None:
-        seen: list[tuple[str, str]] = []
-
-        def fake_run(cmd, check):
-            seen.append((Path(cmd[2]).name, cmd[4]))
-
-        with tempfile.TemporaryDirectory() as td:
-            setup_compose_dir(Path(td), "mailu")
-            setup_compose_dir(Path(td), "stalwart")
-            with (
-                mock.patch.object(compose.shutil, "which", return_value=COMPOSE),
-                mock.patch.object(compose.subprocess, "run", new=fake_run),
-                mock.patch.object(
-                    compose.Path, "unlink", side_effect=PermissionError("read-only")
-                ),
-                mock.patch.object(compose, "wait_for_startup"),
-                redirect_stdout(io.StringIO()),
-            ):
-                compose.handle_docker_compose_services(td, ["mailu", "stalwart"])
-
-        self.assertCountEqual(
-            seen,
-            [
-                ("mailu", "down"),
-                ("mailu", "up"),
-                ("stalwart", "down"),
-                ("stalwart", "up"),
-            ],
+        _, seen = restart_both(
+            mock.patch.object(
+                compose.Path, "unlink", side_effect=PermissionError("read-only")
+            )
         )
+
+        both = [(name, act) for name in ("mailu", "stalwart") for act in ("down", "up")]
+        self.assertCountEqual(seen, both)
 
 
 class TestHardRestartWaitsForStartup(unittest.TestCase):
@@ -460,30 +438,36 @@ def drive(
         events.append(("restart", parent, list(names)))
         return skipped
 
+    answers = {
+        "get_machine_id": "machine",
+        "create_version_directory": "/gen",
+        "create_volume_directory": "/gen/vol",
+        "docker_volume_names": ["mail"],
+        "containers_using_volume": ["mail"],
+        "volume_is_fully_ignored": False,
+        "inspect_backing": Backing("/data"),
+        "requires_stop": True,
+        "filter_stoppable": ["mail"],
+    }
+    silent = (
+        "load_databases_df",
+        "backup_dumps_for_volume",
+        "backup_volume",
+        "write_manifest",
+        "stamp_directory",
+    )
+    stubs = {name: mock.MagicMock() for name in silent}
+    stubs.update(
+        {name: mock.MagicMock(return_value=value) for name, value in answers.items()}
+    )
+    stubs["change_containers_status"] = mock.MagicMock(side_effect=record_status)
+    stubs["compose_projects_with_containers"] = mock.MagicMock(side_effect=record_probe)
+    stubs["handle_docker_compose_services"] = mock.MagicMock(side_effect=record_restart)
+    stubs.update(overrides or {})
+
     with (
         mock.patch("sys.argv", [*ARGV, *extra]),
-        mock.patch.object(app, "get_machine_id", return_value="machine"),
-        mock.patch.object(app, "create_version_directory", return_value="/gen"),
-        mock.patch.object(app, "create_volume_directory", return_value="/gen/vol"),
-        mock.patch.object(app, "load_databases_df"),
-        mock.patch.object(app, "docker_volume_names", return_value=["mail"]),
-        mock.patch.object(app, "containers_using_volume", return_value=["mail"]),
-        mock.patch.object(app, "volume_is_fully_ignored", return_value=False),
-        mock.patch.object(app, "backup_dumps_for_volume"),
-        mock.patch.object(app, "inspect_backing", return_value=Backing("/data")),
-        mock.patch.object(app, "backup_volume"),
-        mock.patch.object(app, "write_manifest"),
-        mock.patch.object(app, "stamp_directory"),
-        mock.patch.object(app, "requires_stop", return_value=True),
-        mock.patch.object(app, "filter_stoppable", return_value=["mail"]),
-        mock.patch.object(app, "change_containers_status", side_effect=record_status),
-        mock.patch.object(
-            app, "compose_projects_with_containers", side_effect=record_probe
-        ),
-        mock.patch.object(
-            app, "handle_docker_compose_services", side_effect=record_restart
-        ),
-        mock.patch.multiple(app, **overrides) if overrides else nullcontext(),
+        mock.patch.multiple(app, **stubs),
         redirect_stdout(io.StringIO()),
         redirect_stderr(err),
     ):

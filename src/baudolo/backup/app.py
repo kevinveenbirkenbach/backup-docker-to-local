@@ -326,6 +326,54 @@ def report_problems(
     return 1 if failed or skipped or not_started else 0
 
 
+def back_up_volumes(
+    run: Run, version_dir: str
+) -> tuple[dict[str, VolumeOutcome], list[str]]:
+    """
+    Args:
+        run: the backup run.
+        version_dir: the generation directory.
+
+    Returns:
+        What was captured of each volume, and the names of the volumes that
+        failed.
+    """
+    outcomes: dict[str, VolumeOutcome] = {}
+    failed: list[str] = []
+    for volume_name in docker_volume_names():
+        print(f"Start backup routine for volume: {volume_name}", flush=True)
+
+        if volume_name in run.args.volumes_no_backup_required:
+            print(
+                f"Skipping volume '{volume_name}' entirely (declared no-backup).",
+                flush=True,
+            )
+            continue
+
+        vol_dir = None
+        try:
+            containers = containers_using_volume(volume_name)
+            vol_dir = create_volume_directory(version_dir, volume_name)
+            outcome = back_up_volume(run, volume_name, vol_dir, containers)
+        except (BackupError, OSError) as error:
+            if vol_dir is not None:
+                discard_volume_directory(vol_dir)
+            failed.append(volume_name)
+            print(
+                f"ERROR: backup of volume '{volume_name}' failed; it is "
+                "left out of this generation. Repair the cause below, then "
+                f"run the backup again.\n{error}",
+                file=sys.stderr,
+                flush=True,
+            )
+            continue
+        if outcome is None:
+            discard_volume_directory(vol_dir)
+            continue
+        outcomes[volume_name] = outcome
+    return outcomes, failed
+
+
 def main() -> int:
     args = parse_args()
 
@@ -345,9 +393,6 @@ def main() -> int:
 
     print("💾 Start volume backups...", flush=True)
 
-    outcomes: dict[str, VolumeOutcome] = {}
-    failed: list[str] = []
-
     with ExitStack() as stack:
         resolve_source = None
         if args.snapshot:
@@ -356,37 +401,7 @@ def main() -> int:
             )
 
         run = Run(args, versions_dir, databases_df, resolve_source)
-        for volume_name in docker_volume_names():
-            print(f"Start backup routine for volume: {volume_name}", flush=True)
-
-            if volume_name in args.volumes_no_backup_required:
-                print(
-                    f"Skipping volume '{volume_name}' entirely (declared no-backup).",
-                    flush=True,
-                )
-                continue
-
-            vol_dir = None
-            try:
-                containers = containers_using_volume(volume_name)
-                vol_dir = create_volume_directory(version_dir, volume_name)
-                outcome = back_up_volume(run, volume_name, vol_dir, containers)
-            except (BackupError, OSError) as error:
-                if vol_dir is not None:
-                    discard_volume_directory(vol_dir)
-                failed.append(volume_name)
-                print(
-                    f"ERROR: backup of volume '{volume_name}' failed; it is "
-                    "left out of this generation. Repair the cause below, then "
-                    f"run the backup again.\n{error}",
-                    file=sys.stderr,
-                    flush=True,
-                )
-                continue
-            if outcome is None:
-                discard_volume_directory(vol_dir)
-                continue
-            outcomes[volume_name] = outcome
+        outcomes, failed = back_up_volumes(run, version_dir)
 
     stamped = finish_generation(version_dir, outcomes, failed)
     print("Finished volume backups.", flush=True)
