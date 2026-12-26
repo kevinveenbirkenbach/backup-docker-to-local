@@ -160,23 +160,33 @@ class TestBackupDispatch(unittest.TestCase):
 
 
 class TestRemovedContainer(unittest.TestCase):
-    def over(self, *answers, listed=False):
+    def over(self, *answers, listed=False, replicas=False):
+        containers = ["gone", "db"]
+        if replicas:
+            containers = ["app_database.1.gone", "app_database.2.alive"]
         with (
             patch.object(dumps_mod, "backup_mariadb_or_postgres", side_effect=answers),
             patch.object(dumps_mod, "is_listed", return_value=listed),
         ):
             return dumps_mod.backup_dumps_for_volume(
-                containers=["gone", "db"][: len(answers)],
+                containers=containers[: len(answers)],
                 vol_dir="unwritten",
                 databases_df=_df([]),
                 database_containers=["gone", "db"],
             )
 
-    def test_the_surviving_container_is_still_dumped(self):
+    def test_the_surviving_container_of_the_same_instance_is_still_dumped(self):
         dumped = dumps_mod.VolumeOutcome(database=True, dumped=True, engine="postgres")
         with patch("sys.stderr", new_callable=io.StringIO) as warned:
-            self.assertEqual(self.over(BackupError("gone"), dumped), dumped)
-        self.assertIn("'gone'", warned.getvalue())
+            self.assertEqual(
+                self.over(BackupError("gone"), dumped, replicas=True), dumped
+            )
+        self.assertIn("'app_database.1.gone'", warned.getvalue())
+
+    def test_a_dump_of_another_instance_does_not_cover_a_removed_one(self):
+        dumped = dumps_mod.VolumeOutcome(database=True, dumped=True, engine="postgres")
+        with self.assertRaises(BackupError):
+            self.over(BackupError("gone"), dumped)
 
     def test_without_a_dump_from_another_one_the_volume_fails(self):
         plain = dumps_mod.VolumeOutcome(database=False, dumped=False)

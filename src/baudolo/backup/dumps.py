@@ -136,9 +136,9 @@ def backup_dumps_for_volume(
 ) -> VolumeOutcome:
     """The volume's outcome across every container that mounts it."""
     found_db = False
-    dumped_any = False
+    dumped: set[str | None] = set()
     engine: str | None = None
-    removed: BackupError | None = None
+    removed: dict[str | None, BackupError] = {}
 
     for c in containers:
         try:
@@ -157,16 +157,17 @@ def backup_dumps_for_volume(
                 file=sys.stderr,
                 flush=True,
             )
-            removed = error
+            removed[get_instance(c, database_containers)] = error
             continue
         if outcome.database:
             found_db = True
         if outcome.dumped:
-            dumped_any = True
+            dumped.add(get_instance(c, database_containers))
         if engine is None:
             engine = outcome.engine
 
-    if removed is not None and not dumped_any:
-        raise removed
+    for instance, error in removed.items():
+        if instance not in dumped:
+            raise error
 
-    return VolumeOutcome(database=found_db, dumped=dumped_any, engine=engine)
+    return VolumeOutcome(database=found_db, dumped=bool(dumped), engine=engine)
