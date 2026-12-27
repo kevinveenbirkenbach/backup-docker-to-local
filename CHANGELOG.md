@@ -1,5 +1,28 @@
 # Changelog
 
+## [8.0.8] - 2026-12-27
+
+Changed:
+
+- Backup: a run ended by a signal exits with 128 plus the signal number
+
+Fixed:
+
+- Backup: a stop signal ends the copy in work and starts the containers again
+- Backup: all dumps of one database instance come from the same container
+- Backup: a hard restart works with plain docker compose 2.1.0 or newer
+- Backup: a skipped volume no longer leaves a folder under the stamp
+- Backup: a docker call that cannot run no longer ends the run or the restarts
+- Backup: an unreadable neighbour project no longer ends the run or restarts
+
+Upgrade notes:
+
+- Backup: give the unit a *TimeoutStopSec* longer than a stop and a start
+
+Contributors:
+
+- [Kevin Veen-Birkenbach](https://veen.world): backup fix
+
 ## [8.0.7] - 2026-12-26
 
 Changed:
