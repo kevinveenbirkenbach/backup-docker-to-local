@@ -76,7 +76,7 @@ class TestCompose(unittest.TestCase):
                 ],
             )
 
-    def test_build_cmd_fallback_uses_plain_docker_compose_chdir(self) -> None:
+    def test_build_cmd_fallback_uses_plain_docker_compose(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             tmp_path = Path(td)
             d = _setup_compose_dir(
@@ -101,7 +101,7 @@ class TestCompose(unittest.TestCase):
             expected: list[str] = [
                 "/usr/bin/docker",
                 "compose",
-                "--chdir",
+                "--project-directory",
                 str(d.resolve()),
                 "up",
                 "-d",
@@ -191,7 +191,7 @@ class TestCompose(unittest.TestCase):
                         [
                             "/usr/bin/docker",
                             "compose",
-                            "--chdir",
+                            "--project-directory",
                             str(d.resolve()),
                             "down",
                         ],
@@ -201,7 +201,7 @@ class TestCompose(unittest.TestCase):
                         [
                             "/usr/bin/docker",
                             "compose",
-                            "--chdir",
+                            "--project-directory",
                             str(d.resolve()),
                             "up",
                             "-d",

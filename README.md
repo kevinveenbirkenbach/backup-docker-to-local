@@ -75,7 +75,8 @@ touches the disk. Generations written before compression hold
   Incremental file backup (rsync)
 
 * `sql/`
-  Optional SQL dumps (only for defined databases)
+  Optional SQL dumps (only for defined databases). When several containers serve
+  one database instance, all its dumps come from the same container.
 
 ## 🚀 Installation
 
@@ -152,6 +153,12 @@ baudolo \
 | `--backups-dir` | Backup root directory (required)            |
 | `--repo-name`   | Backup namespace under machine hash (required) |
 | `--databases-csv`| Path to `databases.csv` (required)         |
+| `--hard-restart-projects` | Folders below `--compose-dir` whose Compose project is taken down and brought up again after the backup. Default: none. |
+
+A hard restart uses the `compose` wrapper of Infinito.Nexus when it is on the
+`PATH`, and `docker compose` otherwise. Plain `docker compose` has to be version
+2.1.0 or newer: version 2.0 does not read the `.env` file of the project. It names
+a project after its folder below `--compose-dir`, also when that is a symlink.
 
 ### Volumes with a store of their own
 
@@ -174,7 +181,11 @@ error. The generation gets no stamp.
 - The check for a database program in a container is stopped after 60 seconds,
   and its volume fails. So does a volume whose folder cannot be created.
 - A hard restart that fails does not stop the others. The run ends with an error
-  and names the projects.
+  and names the projects. When `compose down` fails, `compose up` runs all the
+  same.
+- An error that ends the run at once, such as a row of the `databases.csv` that
+  is not valid, still brings back a project named with `--hard-restart-projects`
+  that has a stopped container.
 - A file that `dirval` cannot hash, for example one whose name is not valid
   UTF-8, leaves the generation without a stamp. So does a stamp or a
   `manifest.json` that cannot be written, for example on a full disk. The volumes
@@ -188,6 +199,23 @@ error. The generation gets no stamp.
   `.discarded-<volume-name>`, where no restore and no later backup looks for it.
   Remove it by hand. An error names a folder that cannot be renamed either: do
   not restore from it, and remove it before the next backup.
+
+### When a run is ended
+
+`systemctl stop`, a unit timeout, Ctrl-C and a closed terminal (`SIGTERM`,
+`SIGINT`, `SIGHUP`) end the run in good order.
+
+- The copy or dump in work is ended and thrown away. The containers that were
+  stopped for it start again, unless `--shutdown` is given.
+- The volumes that were not saved are named. When one is missing, the generation
+  gets no stamp.
+- Of the projects named with `--hard-restart-projects`, only one with a stopped
+  container is brought up. The others are named and keep running.
+- The exit code is 128 plus the number of the signal, 143 for `SIGTERM`.
+
+A `docker stop` in work is waited for, because Docker goes on with it. Give the
+unit a `TimeoutStopSec` that is longer than the containers take to stop and to
+start: `SIGKILL`, which follows it, ends the run without any of this.
 
 ## ♻️ Restore Operations
 

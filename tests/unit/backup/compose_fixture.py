@@ -3,10 +3,9 @@
 from __future__ import annotations
 
 import shutil
-from typing import TYPE_CHECKING
-
-if TYPE_CHECKING:
-    from pathlib import Path
+import tempfile
+from pathlib import Path
+from unittest import TestCase
 
 
 def touch(p: Path) -> None:
@@ -45,3 +44,19 @@ def setup_compose_dir(
         touch(d / ".env" / "env")
 
     return d
+
+
+class TwoProjects(TestCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.compose_dir = Path(tmp.name)
+        self.ran: list[tuple[str, str]] = []
+        for name in ("mailu", "wiki"):
+            setup_compose_dir(self.compose_dir, name)
+
+    def note(self, command: list[str]) -> tuple[str, str]:
+        project, verb = Path(command[2]).name, command[4]
+        if verb != "ps":
+            self.ran.append((project, verb))
+        return project, verb
