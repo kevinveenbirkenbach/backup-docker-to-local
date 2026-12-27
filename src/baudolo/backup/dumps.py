@@ -134,13 +134,21 @@ def backup_dumps_for_volume(
     databases_df: pd.DataFrame,
     database_containers: list[str],
 ) -> VolumeOutcome:
-    """The volume's outcome across every container that mounts it."""
+    """The volume's outcome across every container that mounts it.
+
+    Args:
+        containers: the containers using the volume. Once one of them dumped a
+            whole instance, no other one dumps that instance.
+    """
     found_db = False
     dumped: set[str | None] = set()
     engine: str | None = None
     removed: dict[str | None, BackupError] = {}
 
     for c in containers:
+        instance = get_instance(c, database_containers)
+        if instance in dumped:
+            continue
         try:
             outcome = backup_mariadb_or_postgres(
                 container=c,
@@ -157,12 +165,12 @@ def backup_dumps_for_volume(
                 file=sys.stderr,
                 flush=True,
             )
-            removed[get_instance(c, database_containers)] = error
+            removed[instance] = error
             continue
         if outcome.database:
             found_db = True
         if outcome.dumped:
-            dumped.add(get_instance(c, database_containers))
+            dumped.add(instance)
         if engine is None:
             engine = outcome.engine
 

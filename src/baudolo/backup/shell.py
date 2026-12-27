@@ -17,14 +17,18 @@ from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from baudolo.signals import END_REQUEST, SIGNAL_EXIT_BASE
+
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Callable, Mapping, Sequence
 
 GZIP_LEVEL = 6
 READ_BYTES = 1 << 20
 SYNC_BYTES = 1 << 16
 PROBE_SECONDS = 60
 PROBE_STDERR_BYTES = 1 << 16
+CLIENT_ATTEMPTS = 3
+SIGNALLED_ATTEMPTS = 100
 
 
 class BackupError(Exception):
@@ -60,6 +64,40 @@ def _fail(command: Sequence[str], returncode: int, out: bytes, err: bytes) -> No
     )
 
 
+def outlast_signals(run: Callable[[], object], *, any_failure: bool) -> None:
+    """
+    Args:
+        run: starts a client of docker. It is started again when a signal ended
+            it, or when it failed while the backup got a signal, whatever its
+            exit code: docker goes on with what it was asked to do, and only a
+            client that ends by itself has waited for the result. It is started
+            up to CLIENT_ATTEMPTS times, and up to SIGNALLED_ATTEMPTS times more
+            when the backup gets a signal during each of them.
+        any_failure: start it again after every other failure as well.
+
+    Raises:
+        BackupError: *run* raised it for another reason, or at each attempt.
+        CalledProcessError: likewise.
+    """
+    left = CLIENT_ATTEMPTS
+    signalled = SIGNALLED_ATTEMPTS
+    while True:
+        signals_before = END_REQUEST.count
+        try:
+            run()
+        except (BackupError, subprocess.CalledProcessError) as error:
+            if END_REQUEST.count > signals_before:
+                signalled -= 1
+            elif any_failure or error.returncode not in range(SIGNAL_EXIT_BASE + 1):
+                left -= 1
+            else:
+                raise
+            if not left or not signalled:
+                raise
+        else:
+            return
+
+
 def execute_shell_command(
     command: Sequence[str], *, env: Mapping[str, str] | None = None
 ) -> list[str]:
@@ -75,7 +113,8 @@ def execute_shell_command(
     process = subprocess.Popen(
         command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=_child_env(env)
     )
-    out, err = process.communicate()
+    with END_REQUEST.watching(process):
+        out, err = process.communicate()
     if process.returncode != 0:
         _fail(command, process.returncode, out, err)
     return [line.decode("utf-8", "backslashreplace") for line in out.splitlines()]
@@ -104,9 +143,10 @@ def execute_probe(command: Sequence[str]) -> None:
     timer = threading.Timer(PROBE_SECONDS, stop)
     timer.start()
     try:
-        err = process.stderr.read(PROBE_STDERR_BYTES)
-        process.stderr.close()
-        returncode = process.wait()
+        with END_REQUEST.watching(process):
+            err = process.stderr.read(PROBE_STDERR_BYTES)
+            process.stderr.close()
+            returncode = process.wait()
     finally:
         timer.cancel()
     if expired.is_set() and returncode != 0:
@@ -157,6 +197,7 @@ def execute_to_gzip(
         )
         try:
             with (
+                END_REQUEST.watching(process),
                 tmp.open("wb") as raw,
                 gzip.GzipFile(
                     filename="",

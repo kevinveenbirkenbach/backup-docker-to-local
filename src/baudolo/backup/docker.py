@@ -1,9 +1,15 @@
 from __future__ import annotations
 
 import re
+from functools import partial
 from typing import TYPE_CHECKING
 
-from .shell import BackupError, execute_probe, execute_shell_command
+from .shell import (
+    BackupError,
+    execute_probe,
+    execute_shell_command,
+    outlast_signals,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -213,4 +219,7 @@ def change_containers_status(containers: list[str], status: str) -> None:
         print(f"No containers to {status}.", flush=True)
         return
     print(f"{status.capitalize()} containers: {' '.join(containers)}...", flush=True)
-    execute_shell_command(["docker", status, *containers])
+    outlast_signals(
+        partial(execute_shell_command, ["docker", status, *containers]),
+        any_failure=status == "start",
+    )

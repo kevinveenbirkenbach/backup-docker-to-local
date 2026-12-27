@@ -7,6 +7,7 @@ import stat
 from dataclasses import dataclass, field
 
 from baudolo.generation import FILES_DIR
+from baudolo.signals import END_REQUEST
 
 from .shell import BackupError, execute_shell_command
 
@@ -84,10 +85,14 @@ def symlinks(tree: str) -> list[str]:
 
     Returns:
         The path of every symlink below *tree*, relative to it.
+
+    Raises:
+        InterruptedError: a signal told the run to end.
     """
     found: list[str] = []
     pending = [tree]
     while pending:
+        END_REQUEST.refuse()
         with os.scandir(pending.pop()) as entries:
             for entry in entries:
                 if entry.is_symlink():
@@ -141,6 +146,8 @@ def _rsync_linked(command: list[str], last: str, source: str, dest: str) -> bool
     """
     try:
         links = symlinks(last)
+    except InterruptedError:
+        raise
     except OSError as error:
         print(f"Warning: Copying without {last}: {error.strerror}", flush=True)
         return False

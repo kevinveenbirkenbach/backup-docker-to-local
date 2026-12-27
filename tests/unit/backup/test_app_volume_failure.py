@@ -71,6 +71,7 @@ def drive(
 
     def dumps(*, containers, vol_dir, databases_df, database_containers):
         if Path(vol_dir).name == BROKEN:
+            Path(vol_dir).mkdir()
             (Path(vol_dir) / "partial.sql.gz").write_bytes(b"half")
             raise dump_error
         return VolumeOutcome(database=False, dumped=False)
@@ -213,11 +214,11 @@ class TestVolumeFailure(unittest.TestCase):
         real = app.create_volume_directory
 
         def create(version_dir, volume_name):
-            if volume_name == BROKEN:
+            if volume_name == "uncreated":
                 raise OSError(28, "No space left on device")
             return real(version_dir, volume_name)
 
-        run = self.run_with([BROKEN, LATER], create_volume_directory=create)
+        run = self.run_with(["uncreated", LATER], create_volume_directory=create)
         self.assertEqual((run["rc"], run["volumes"]), (1, [LATER]))
         self.assertEqual(run["entries"], sorted([LATER, MANIFEST_FILE]))
 

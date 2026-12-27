@@ -10,6 +10,9 @@ from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from baudolo.output import lasting_output
+from baudolo.signals import END_REQUEST
+
 from .cli import parse_args
 from .compose import (
     compose_projects_with_containers,
@@ -88,6 +91,7 @@ class Run:
     Args:
         args: the command line.
         versions_dir: the folder of all generations.
+        version_dir: the generation of this run.
         databases_df: the rows of databases.csv, None without dumps.
         resolve_source: maps a path into the snapshot, None without one.
         stopped: containers the run stopped that do not run again.
@@ -96,6 +100,7 @@ class Run:
 
     args: Namespace
     versions_dir: str
+    version_dir: str
     databases_df: DataFrame | None
     resolve_source: Callable[[str], str] | None
     stopped: set[str] = field(default_factory=set)
@@ -115,15 +120,18 @@ def copy_stopped(
 
     Raises:
         BackupError: no copy of the volume could be made.
+        InterruptedError: a signal told the run to end. The containers run.
     """
-    copied = False
+    failure = None
     try:
         live(authoritative=False)
-        copied = True
     except BackupError as error:
+        failure = error
+    END_REQUEST.refuse()
+    if failure is not None:
         print(
             f"WARNING: live pre-copy of volume '{backing.name}' failed; "
-            f"the copy with its containers stopped replaces it.\n{error}",
+            f"the copy with its containers stopped replaces it.\n{failure}",
             flush=True,
         )
     stoppable = filter_stoppable(containers)
@@ -132,7 +140,7 @@ def copy_stopped(
         change_containers_status(stoppable, "stop")
         if not backing.detached:
             live(authoritative=True)
-        elif copied:
+        elif failure is None:
             print(
                 f"WARNING: volume '{backing.name}' has a store of its own, which "
                 "docker unmounted with its containers; keeping the live copy.",
@@ -157,7 +165,7 @@ def start_again(run: Run, containers: list[str]) -> None:
     """
     try:
         change_containers_status(containers, "start")
-    except BackupError as error:
+    except (BackupError, OSError) as error:
         run.not_started.extend(containers)
         print(
             f"ERROR: not all of {', '.join(containers)} started after the copy. "
@@ -199,6 +207,27 @@ def copy_files(
     live(authoritative=False)
 
 
+def copy_volume(
+    run: Run, volume_name: str, vol_dir: str, *, authoritative: bool, source: str
+) -> None:
+    """
+    Args:
+        run: the backup run.
+        volume_name: the volume.
+        vol_dir: its folder in the generation.
+        authoritative: see ``backup_volume``.
+        source: the folder to read from.
+    """
+    with END_REQUEST.ending_children():
+        backup_volume(
+            run.versions_dir,
+            volume_name,
+            vol_dir,
+            authoritative=authoritative,
+            source=source,
+        )
+
+
 def back_up_volume(
     run: Run, volume_name: str, vol_dir: str, containers: list[str]
 ) -> VolumeOutcome | None:
@@ -206,11 +235,11 @@ def back_up_volume(
     Args:
         run: the backup run.
         volume_name: the volume.
-        vol_dir: its folder in the generation.
+        vol_dir: its folder in the generation, created with its first file.
         containers: the containers using the volume.
 
     Returns:
-        What was captured, or None when nothing of the volume is to be kept.
+        What was captured, or None when nothing of the volume was written.
 
     Raises:
         BackupError: the dump or the copy failed.
@@ -224,12 +253,13 @@ def back_up_volume(
 
     outcome = VolumeOutcome(database=False, dumped=False)
     if not run.args.only_files:
-        outcome = backup_dumps_for_volume(
-            containers=containers,
-            vol_dir=vol_dir,
-            databases_df=run.databases_df,
-            database_containers=run.args.database_containers,
-        )
+        with END_REQUEST.ending_children():
+            outcome = backup_dumps_for_volume(
+                containers=containers,
+                vol_dir=vol_dir,
+                databases_df=run.databases_df,
+                database_containers=run.args.database_containers,
+            )
     if run.args.only_sql and outcome.database:
         if outcome.dumped:
             return outcome
@@ -254,15 +284,18 @@ def back_up_volume(
             flush=True,
         )
         return outcome if outcome.dumped else None
-    copy = partial(backup_volume, run.versions_dir, volume_name, vol_dir)
+    vol_dir = create_volume_directory(run.version_dir, volume_name)
+    copy = partial(copy_volume, run, volume_name, vol_dir)
     copy_files(run, backing, copy, containers)
     return outcome
 
 
-def restart_projects(run: Run, restartable: list[str], *, stamped: bool) -> list[str]:
+def restart_projects(
+    compose_dir: str, restartable: list[str], *, stamped: bool
+) -> list[str]:
     """
     Args:
-        run: the backup run.
+        compose_dir: the directory holding one compose project dir per name.
         restartable: the projects chosen for a hard restart.
         stamped: what ``finish_generation`` returned; after False only a project
             with a container that is down is restarted, and the others are named
@@ -274,7 +307,7 @@ def restart_projects(run: Run, restartable: list[str], *, stamped: bool) -> list
     print("Handling Docker Compose services...", flush=True)
     due = restartable
     if not stamped:
-        due = projects_left_down(run.args.compose_dir, restartable)
+        due = projects_left_down(compose_dir, restartable)
         spared = [name for name in restartable if name not in due]
         if spared:
             print(
@@ -283,7 +316,38 @@ def restart_projects(run: Run, restartable: list[str], *, stamped: bool) -> list
                 file=sys.stderr,
                 flush=True,
             )
-    return handle_docker_compose_services(run.args.compose_dir, due)
+    return handle_docker_compose_services(compose_dir, due)
+
+
+def bring_projects_back(
+    compose_dir: str,
+    restartable: list[str],
+    error: type[BaseException] | None,
+    *_: object,
+) -> None:
+    """
+    Args:
+        compose_dir: the directory holding one compose project dir per name.
+        restartable: the projects chosen for a hard restart.
+        error: the kind of error that ends the run, None without one.
+    """
+    if error is not None:
+        restart_projects(compose_dir, restartable, stamped=False)
+
+
+def report_failed_volume(volume_name: str, error: Exception) -> None:
+    """
+    Args:
+        volume_name: the volume.
+        error: why its backup failed.
+    """
+    print(
+        f"ERROR: backup of volume '{volume_name}' failed; it is left out of this "
+        "generation. Repair the cause below, then run the backup again.\n"
+        f"{error}",
+        file=sys.stderr,
+        flush=True,
+    )
 
 
 def report_problems(
@@ -326,13 +390,10 @@ def report_problems(
     return 1 if failed or skipped or not_started else 0
 
 
-def back_up_volumes(
-    run: Run, version_dir: str
-) -> tuple[dict[str, VolumeOutcome], list[str]]:
+def back_up_volumes(run: Run) -> tuple[dict[str, VolumeOutcome], list[str]]:
     """
     Args:
         run: the backup run.
-        version_dir: the generation directory.
 
     Returns:
         What was captured of each volume, and the names of the volumes that
@@ -350,33 +411,49 @@ def back_up_volumes(
             )
             continue
 
-        vol_dir = None
+        vol_dir = str(Path(run.version_dir) / volume_name)
         try:
+            END_REQUEST.refuse()
             containers = containers_using_volume(volume_name)
-            vol_dir = create_volume_directory(version_dir, volume_name)
             outcome = back_up_volume(run, volume_name, vol_dir, containers)
         except (BackupError, OSError) as error:
-            if vol_dir is not None:
-                discard_volume_directory(vol_dir)
-            failed.append(volume_name)
-            print(
-                f"ERROR: backup of volume '{volume_name}' failed; it is "
-                "left out of this generation. Repair the cause below, then "
-                f"run the backup again.\n{error}",
-                file=sys.stderr,
-                flush=True,
-            )
-            continue
-        if outcome is None:
             discard_volume_directory(vol_dir)
+            failed.append(volume_name)
+            report_failed_volume(volume_name, error)
             continue
-        outcomes[volume_name] = outcome
+        if outcome is not None:
+            outcomes[volume_name] = outcome
     return outcomes, failed
 
 
 def main() -> int:
     args = parse_args()
+    with lasting_output(), END_REQUEST.listening():
+        try:
+            code = back_up(args)
+        except (BackupError, OSError) as error:
+            if not END_REQUEST.received:
+                raise
+            print(f"ERROR: {error}", file=sys.stderr, flush=True)
+            code = END_REQUEST.exit_code
+        if END_REQUEST.received:
+            print(
+                f"ERROR: {END_REQUEST.reason}. If it left something out, that is "
+                "named above; run the backup again for it.",
+                file=sys.stderr,
+                flush=True,
+            )
+        return END_REQUEST.exit_code or code
 
+
+def back_up(args: Namespace) -> int:
+    """
+    Args:
+        args: the command line.
+
+    Returns:
+        The exit code of the run, without regard to a signal.
+    """
     machine_id = get_machine_id()
     # Local wall clock on purpose: generations sort by this name, and UTC would
     # order new ones before the existing ones wherever the offset is positive.
@@ -394,19 +471,20 @@ def main() -> int:
     print("💾 Start volume backups...", flush=True)
 
     with ExitStack() as stack:
+        stack.push(partial(bring_projects_back, args.compose_dir, restartable))
         resolve_source = None
         if args.snapshot:
             resolve_source = stack.enter_context(
                 volume_snapshot(args.snapshot, args.snapshot_subject, backup_time)
             )
 
-        run = Run(args, versions_dir, databases_df, resolve_source)
-        outcomes, failed = back_up_volumes(run, version_dir)
+        run = Run(args, versions_dir, version_dir, databases_df, resolve_source)
+        outcomes, failed = back_up_volumes(run)
 
     stamped = finish_generation(version_dir, outcomes, failed)
     print("Finished volume backups.", flush=True)
 
-    skipped = restart_projects(run, restartable, stamped=stamped)
+    skipped = restart_projects(args.compose_dir, restartable, stamped=stamped)
     return report_problems(version_dir, failed, skipped, run.not_started) or int(
         not stamped
     )

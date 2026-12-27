@@ -86,18 +86,21 @@ def create_volume_directory(version_dir: str, volume_name: str) -> str:
 def discard_volume_directory(volume_dir: str) -> None:
     """
     Args:
-        volume_dir: the directory of a volume whose backup failed; neither a
-            restore nor a later ``--link-dest`` may find its partial dump. One
-            that cannot be removed gets a name that no volume can have, because
-            the name of a docker volume never starts with a dot.
+        volume_dir: the directory of a volume whose backup failed, which may be
+            absent; neither a restore nor a later ``--link-dest`` may find its
+            partial dump. One that cannot be removed gets a name that no volume
+            can have, because the name of a docker volume never starts with a
+            dot.
     """
     try:
         execute_shell_command(["rm", "-rf", "--", volume_dir])
-    except BackupError as error:
+    except (BackupError, OSError) as error:
         left = pathlib.Path(volume_dir)
         marked = left.with_name(f"{DISCARDED_PREFIX}{left.name}")
         try:
             left.rename(marked)
+        except FileNotFoundError:
+            return
         except OSError as refused:
             print(
                 f"ERROR: {volume_dir} could not be removed or renamed. Do not "
