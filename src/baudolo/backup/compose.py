@@ -396,13 +396,15 @@ def hard_restart_docker_services(dir_path: str, *, take_down: bool) -> bool:
                 flush=True,
             )
             return False
-        ending = END_REQUEST.received
-        if ending and _is_down(*_locked_state(dir_path), _down_ids()) is False:
+        if (
+            END_REQUEST.received
+            and _is_down(*_locked_state(dir_path), _down_ids()) is False
+        ):
             END_REQUEST.refuse()
         mark_pending(own_mark(dir_path))
 
         try:
-            if take_down and not ending:
+            if take_down and not END_REQUEST.received:
                 outlast_signals(partial(_change_project, down_cmd), any_failure=False)
         finally:
             outlast_signals(partial(_change_project, up_cmd), any_failure=False)

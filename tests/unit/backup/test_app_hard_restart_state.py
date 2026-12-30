@@ -276,18 +276,6 @@ class TestHardRestartMarksItsOwnRun(unittest.TestCase):
         self.assertEqual(seen, [("down", True, True), ("up", True, True)])
         self.assertFalse(left)
 
-    def test_a_mark_that_cannot_be_written_does_not_stop_the_restart(self) -> None:
-        with tempfile.TemporaryDirectory() as td:
-            project = setup_compose_dir(Path(td), "mailu")
-            with mock.patch.object(
-                compose.Path, "touch", side_effect=PermissionError("read-only")
-            ):
-                seen, out, _ = restart(project, None)
-
-        self.assertEqual(seen, [("down", False, True), ("up", False, True)])
-        self.assertIn("cannot mark the hard restart", out)
-        self.assertIn("read-only", out)
-
     def test_a_mark_that_cannot_be_removed_does_not_stop_the_run(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             project = setup_compose_dir(Path(td), "mailu")

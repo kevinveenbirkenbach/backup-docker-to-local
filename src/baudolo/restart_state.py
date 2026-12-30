@@ -141,24 +141,34 @@ def marks_found(dir_path: str) -> list[Path]:
     return [mark for mark in marks if os.path.lexists(mark)]
 
 
-def name_unnamed_marks(parent_directory: str, names: list[str]) -> None:
+def name_unnamed_marks(parent_directory: str, names: list[str]) -> set[str]:
     """
     Args:
         parent_directory: the directory holding one compose project dir per name.
         names: the project dir names chosen for a hard restart. Each one for
             which a mark without a name counts gets its own mark, because the
             first restart of its folder clears the one without a name.
+
+    Returns:
+        The names that are pending and got no mark of their own.
     """
+    unmarked = set()
     for name in names:
         dir_path = str(Path(parent_directory) / name)
-        if os.path.lexists(Path(dir_path) / RESTART_PENDING):
-            mark_pending(own_mark(dir_path))
+        if os.path.lexists(Path(dir_path) / RESTART_PENDING) and not mark_pending(
+            own_mark(dir_path)
+        ):
+            unmarked.add(name)
+    return unmarked
 
 
-def mark_pending(pending: Path) -> None:
+def mark_pending(pending: Path) -> bool:
     """
     Args:
         pending: the mark in the project dir.
+
+    Returns:
+        False when the mark cannot be written.
     """
     try:
         os.close(
@@ -173,6 +183,8 @@ def mark_pending(pending: Path) -> None:
             "project for torn down and leave it down.",
             flush=True,
         )
+        return False
+    return True
 
 
 def _clear_pending(pending: Path) -> None:

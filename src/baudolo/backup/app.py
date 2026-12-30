@@ -308,9 +308,13 @@ def restart_projects(
     print("Handling Docker Compose services...", flush=True)
     skipped: list[str] = []
     spared: list[str] = []
-    name_unnamed_marks(compose_dir, restartable)
+    unmarked = name_unnamed_marks(compose_dir, restartable)
     for name in as_locks_free(compose_dir, restartable):
-        if not stamped and not projects_left_down(compose_dir, [name]):
+        if (
+            not stamped
+            and name not in unmarked
+            and not projects_left_down(compose_dir, [name])
+        ):
             spared.append(name)
             continue
         skipped += handle_docker_compose_services(compose_dir, [name])

@@ -104,6 +104,17 @@ class TestHardRestartAfterASignal(TwoProjects):
             self.restart()
         self.assertEqual(self.slept, 1)
 
+    def test_a_signal_after_the_mark_still_keeps_the_project_up(self) -> None:
+        mark = compose.mark_pending
+
+        def mark_then_end(pending) -> None:
+            mark(pending)
+            signal.raise_signal(signal.SIGTERM)
+
+        with mock.patch.object(compose, "mark_pending", new=mark_then_end):
+            self.restart()
+        self.assertEqual(self.ran, [("mailu", "up")])
+
     def test_a_project_left_down_waits_for_another_run(self) -> None:
         self.lock_by_another_run()
         self.down = {HELD}
