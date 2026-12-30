@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import os
 import shutil
 import signal
@@ -43,6 +44,11 @@ class TestE2ETerminatedRun(unittest.TestCase):
             self.assertLess(time.monotonic(), deadline, output.read_text())
             time.sleep(0.05)
 
+    def end_group(self, backup: subprocess.Popen) -> None:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(backup.pid, signal.SIGKILL)
+        backup.wait()
+
     def test_a_signal_to_the_unit_during_docker_stop_leaves_no_container_down(
         self,
     ) -> None:
@@ -63,6 +69,7 @@ class TestE2ETerminatedRun(unittest.TestCase):
                 stderr=subprocess.STDOUT,
                 start_new_session=True,
             )
+        self.addCleanup(self.end_group, backup)
         self.wait_for(output, f"docker stop {self.name}")
         time.sleep(1)
         os.killpg(backup.pid, signal.SIGTERM)

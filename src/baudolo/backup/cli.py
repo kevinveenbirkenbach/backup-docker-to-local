@@ -1,6 +1,38 @@
 from __future__ import annotations
 
 import argparse
+import os
+from pathlib import Path
+
+
+def _direct_folder(name: str) -> str:
+    """
+    Args:
+        name: one value of --hard-restart-projects.
+
+    Returns:
+        The name as it is given.
+
+    Raises:
+        argparse.ArgumentTypeError: it is no name of a folder directly in
+            --compose-dir.
+    """
+    parts = Path(name).parts
+    if len(parts) != 1 or parts[0] in (os.sep, ".."):
+        raise argparse.ArgumentTypeError(
+            f"takes names of folders directly in --compose-dir, not '{name}'"
+        )
+    return name
+
+
+def _add_hard_restart(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--hard-restart-projects",
+        nargs="*",
+        type=_direct_folder,
+        default=[],
+        help="Names of folders directly in --compose-dir whose projects require 'docker-compose down && up -d' (default: none; pass e.g. 'mailu' under compose where the DB cannot be backed up hot); a project torn down with 'compose down' before the backup stays down, a stopped one is restarted, and a hard restart an earlier run left unfinished is retried; a run that could not write the stamp of its generation leaves a project alone whose containers all run; each hard restart holds a lock file and a pending mark in the project dir, so a project dir the backup cannot write is not hard-restarted and fails the run",
+    )
 
 
 def parse_args() -> argparse.Namespace:
@@ -12,12 +44,7 @@ def parse_args() -> argparse.Namespace:
         required=True,
         help="Path to the parent directory containing docker-compose setups",
     )
-    p.add_argument(
-        "--hard-restart-projects",
-        nargs="*",
-        default=[],
-        help="Compose dir names that require 'docker-compose down && up -d' (default: none; pass e.g. 'mailu' under compose where the DB cannot be backed up hot); a project torn down with 'compose down' before the backup stays down, a stopped one is restarted, and a hard restart an earlier run left unfinished is retried; a run that could not write the stamp of its generation leaves a project alone whose containers all run; each hard restart holds a lock file and a pending mark in the project dir, so a project dir the backup cannot write is not hard-restarted and fails the run",
-    )
+    _add_hard_restart(p)
 
     p.add_argument(
         "--repo-name",

@@ -11,14 +11,12 @@ from typing import TYPE_CHECKING
 from dirval import create_stamp_file
 from dirval.core import STAMP_FILENAME
 
-from baudolo.generation import MANIFEST_FILE, manifest_document
+from baudolo.generation import DISCARDED_PREFIX, MANIFEST_FILE, manifest_document
 
 from .shell import BackupError, execute_shell_command
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
-
-DISCARDED_PREFIX = ".discarded-"
 
 
 def get_machine_id() -> str:

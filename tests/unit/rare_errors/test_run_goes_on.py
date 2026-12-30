@@ -64,7 +64,9 @@ class TestRunGoesOn(TestCase):
                     "backup_dumps_for_volume": mock.Mock(
                         side_effect=[mock.Mock(), ValueError("bad databases.csv")]
                     ),
-                    "projects_left_down": mock.Mock(return_value=["mailu"]),
+                    "projects_left_down": lambda _dir, names: [
+                        name for name in names if name == "mailu"
+                    ],
                     "handle_docker_compose_services": restarted,
                 },
             )

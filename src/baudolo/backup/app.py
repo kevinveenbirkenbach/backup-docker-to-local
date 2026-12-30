@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from baudolo.output import lasting_output
+from baudolo.restart_state import as_locks_free, name_unnamed_marks
 from baudolo.signals import END_REQUEST
 
 from .cli import parse_args
@@ -305,18 +306,23 @@ def restart_projects(
         The projects whose hard restart failed or was skipped.
     """
     print("Handling Docker Compose services...", flush=True)
-    due = restartable
-    if not stamped:
-        due = projects_left_down(compose_dir, restartable)
-        spared = [name for name in restartable if name not in due]
-        if spared:
-            print(
-                f"WARNING: no hard restart of {', '.join(spared)}, because the "
-                "generation got no stamp. No container of them is down.",
-                file=sys.stderr,
-                flush=True,
-            )
-    return handle_docker_compose_services(compose_dir, due)
+    skipped: list[str] = []
+    spared: list[str] = []
+    name_unnamed_marks(compose_dir, restartable)
+    for name in as_locks_free(compose_dir, restartable):
+        if not stamped and not projects_left_down(compose_dir, [name]):
+            spared.append(name)
+            continue
+        skipped += handle_docker_compose_services(compose_dir, [name])
+    if spared:
+        print(
+            f"WARNING: no hard restart of {', '.join(spared)}, because the "
+            "generation got no stamp. No container of them is down. Fix the "
+            "stamp error above and run the backup again.",
+            file=sys.stderr,
+            flush=True,
+        )
+    return skipped
 
 
 def bring_projects_back(
@@ -431,7 +437,7 @@ def main() -> int:
     with lasting_output(), END_REQUEST.listening():
         try:
             code = back_up(args)
-        except (BackupError, OSError) as error:
+        except (BackupError, OSError, ValueError, KeyError) as error:
             if not END_REQUEST.received:
                 raise
             print(f"ERROR: {error}", file=sys.stderr, flush=True)

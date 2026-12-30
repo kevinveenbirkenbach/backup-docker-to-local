@@ -5,14 +5,21 @@ import fcntl
 import io
 import signal
 import subprocess
+from functools import partial
 from unittest import main, mock
 
-from baudolo.backup import compose
+from baudolo import restart_state
+from baudolo.backup import app, compose
 from baudolo.signals import END_REQUEST
 from tests.unit.backup.compose_fixture import TwoProjects
 from tests.unit.backup.test_app_hard_restart_state import COMPOSE
 
 HELD = "4f2a"
+
+
+def forget_the_signal() -> None:
+    with END_REQUEST.listening():
+        pass
 
 
 class TestHardRestartAfterASignal(TwoProjects):
@@ -23,9 +30,12 @@ class TestHardRestartAfterASignal(TwoProjects):
         self.step = compose.handle_docker_compose_services
         self.held_lock: io.IOBase | None = None
         self.slept = 0
+        self.addCleanup(forget_the_signal)
 
     def lock_by_another_run(self) -> None:
-        self.held_lock = (self.compose_dir / "mailu" / compose.RESTART_LOCK).open("w")
+        self.held_lock = (self.compose_dir / "mailu" / restart_state.RESTART_LOCK).open(
+            "w"
+        )
         self.addCleanup(self.held_lock.close)
         fcntl.flock(self.held_lock, fcntl.LOCK_EX)
 
@@ -105,6 +115,55 @@ class TestHardRestartAfterASignal(TwoProjects):
         self.down = {HELD}
         skipped, _ = self.restart()
         self.assertEqual((skipped, self.ran), ([], [("mailu", "up"), ("wiki", "up")]))
+
+    def test_a_running_project_is_left_alone_after_the_wait_for_another_run(
+        self,
+    ) -> None:
+        self.lock_by_another_run()
+        skipped, err = self.restart()
+        self.assertEqual((skipped, self.ran), (["mailu", "wiki"], []))
+        self.assertIn("SIGTERM", err)
+        self.assertFalse(
+            (self.compose_dir / "mailu" / restart_state.RESTART_PENDING).exists()
+        )
+
+    def test_a_project_another_run_holds_is_recovered_last(self) -> None:
+        self.lock_by_another_run()
+        self.down = {HELD}
+        self.step = partial(app.restart_projects, stamped=False)
+        ran_before_the_wait: list[list[tuple[str, str]]] = []
+        wait = self.sleep
+
+        def sleep(seconds: float) -> None:
+            ran_before_the_wait.append(list(self.ran))
+            wait(seconds)
+
+        self.sleep = sleep
+        skipped, _ = self.restart()
+        self.assertEqual(skipped, [])
+        wiki = [("wiki", "down"), ("wiki", "up")]
+        self.assertEqual(ran_before_the_wait[0], wiki)
+        self.assertEqual(self.ran, [*wiki, ("mailu", "up")])
+
+    def test_of_two_held_projects_the_one_freed_first_is_recovered_first(
+        self,
+    ) -> None:
+        self.lock_by_another_run()
+        wiki_lock = (self.compose_dir / "wiki" / restart_state.RESTART_LOCK).open("w")
+        self.addCleanup(wiki_lock.close)
+        fcntl.flock(wiki_lock, fcntl.LOCK_EX)
+        self.down = {HELD}
+        self.step = partial(app.restart_projects, stamped=False)
+
+        def sleep(_seconds: float) -> None:
+            self.slept += 1
+            wiki_lock.close()
+            if ("wiki", "up") in self.ran or self.slept > 50:
+                self.held_lock.close()
+
+        self.sleep = sleep
+        self.restart()
+        self.assertEqual([name for name, _ in self.ran], ["wiki"] * 2 + ["mailu"] * 2)
 
 
 if __name__ == "__main__":

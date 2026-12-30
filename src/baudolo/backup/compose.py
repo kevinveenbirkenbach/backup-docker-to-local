@@ -1,30 +1,28 @@
 from __future__ import annotations
 
-import fcntl
-import os
 import shutil
 import subprocess
 import sys
 import time
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack
 from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING
 
 from baudolo.output import drop_unread_output
+from baudolo.restart_state import (
+    clear_marks,
+    mark_pending,
+    marks_found,
+    own_mark,
+    project_lock,
+)
 from baudolo.signals import END_REQUEST
 
 from .docker import down_container_ids, starting_containers
 from .shell import BackupError, outlast_signals
 
-if TYPE_CHECKING:
-    from collections.abc import Iterator
-
-RESTART_PENDING = ".baudolo-hard-restart-pending"
-RESTART_LOCK = ".baudolo-hard-restart.lock"
 STARTUP_LIMIT_SECONDS = 300
 STARTUP_POLL_SECONDS = 5
-LOCK_POLL_SECONDS = 0.2
 
 
 def _build_compose_cmd(project_dir: str, passthrough: list[str]) -> list[str]:
@@ -132,7 +130,7 @@ def _project_state(dir_path: str, *, gives_up: bool) -> tuple[bool, str | None]:
     """
     Args:
         dir_path: the compose project directory.
-        gives_up: see ``_project_lock``.
+        gives_up: see ``project_lock``.
 
     Returns:
         Whether a hard restart of an earlier run did not finish, and the
@@ -142,9 +140,20 @@ def _project_state(dir_path: str, *, gives_up: bool) -> tuple[bool, str | None]:
     Raises:
         OSError: the project cannot be read or locked.
     """
-    with _project_lock(dir_path, gives_up=gives_up):
-        pending = (Path(dir_path) / RESTART_PENDING).exists()
-        return pending, None if pending else _compose_container_ids(dir_path)
+    with project_lock(dir_path, gives_up=gives_up):
+        return _locked_state(dir_path)
+
+
+def _locked_state(dir_path: str) -> tuple[bool, str | None]:
+    """
+    Args:
+        dir_path: the compose project directory, whose lock the caller holds.
+
+    Returns:
+        What ``_project_state`` returns.
+    """
+    pending = bool(marks_found(dir_path))
+    return pending, None if pending else _compose_container_ids(dir_path)
 
 
 def compose_projects_with_containers(
@@ -183,8 +192,8 @@ def compose_projects_with_containers(
         if pending:
             print(
                 f"{name}: an earlier hard restart did not finish, so the backup "
-                f"restarts it again. Delete {Path(dir_path) / RESTART_PENDING} "
-                "to keep it down.",
+                f"restarts it again. Delete "
+                f"{' and '.join(map(str, marks_found(dir_path)))} to keep it down.",
                 flush=True,
             )
             kept.append(name)
@@ -206,6 +215,58 @@ def compose_projects_with_containers(
     return kept
 
 
+def _down_ids() -> set[str] | None:
+    """
+    Returns:
+        The IDs of the containers that are down, None when docker cannot tell.
+    """
+    try:
+        return down_container_ids()
+    except (BackupError, OSError) as error:
+        print(f"docker cannot tell which containers are down: {error}", flush=True)
+        return None
+
+
+def _is_down(pending: bool, held: str | None, down: set[str] | None) -> bool | None:
+    """
+    Args:
+        pending: whether an earlier hard restart did not finish.
+        held: the container IDs of the project, None when compose cannot tell.
+        down: what ``_down_ids`` returned.
+
+    Returns:
+        Whether the project holds a container that does not run or is pending,
+        None when docker or compose cannot tell.
+    """
+    if pending:
+        return True
+    if held is None or down is None:
+        return None
+    return not down.isdisjoint(held.split())
+
+
+def _down_states(parent_directory: str, names: list[str]) -> list[bool | None]:
+    """
+    Args:
+        parent_directory: the directory holding one compose project dir per name.
+        names: the project dir names.
+
+    Returns:
+        ``_is_down`` of each name. The containers of every project are listed
+        before the ones that are down, so one that exits in between counts.
+    """
+    projects = []
+    for name in names:
+        dir_path = str(Path(parent_directory) / name)
+        try:
+            projects.append(_project_state(dir_path, gives_up=False))
+        except OSError as error:
+            print(f"cannot read or lock {dir_path}: {error}", flush=True)
+            projects.append((False, None))
+    down = _down_ids()
+    return [_is_down(pending, held, down) for pending, held in projects]
+
+
 def projects_left_down(parent_directory: str, names: list[str]) -> list[str]:
     """
     Args:
@@ -218,95 +279,8 @@ def projects_left_down(parent_directory: str, names: list[str]) -> list[str]:
         docker or compose cannot tell, a name is kept. A project torn down with
         ``compose down`` holds no container and is left out.
     """
-    try:
-        down = down_container_ids()
-    except (BackupError, OSError) as error:
-        print(f"docker cannot tell which containers are down: {error}", flush=True)
-        return names
-    left = []
-    for name in names:
-        dir_path = str(Path(parent_directory) / name)
-        try:
-            _, held = _project_state(dir_path, gives_up=False)
-        except OSError as error:
-            print(f"cannot read or lock {dir_path}: {error}", flush=True)
-            held = None
-        if held is None or not down.isdisjoint(held.split()):
-            left.append(name)
-    return left
-
-
-def _lock_now(fd: int) -> bool:
-    """
-    Args:
-        fd: the open lock file.
-
-    Returns:
-        False when another run holds the lock.
-    """
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        return False
-    return True
-
-
-@contextmanager
-def _project_lock(dir_path: str, *, gives_up: bool) -> Iterator[None]:
-    """Hold an exclusive lock on the project's lock file until the block ends.
-
-    The lock file is created readable by the backup's user only.
-
-    Args:
-        dir_path: the compose project directory.
-        gives_up: whether a signal ends the wait for a run that holds the lock.
-
-    Raises:
-        OSError: the lock file cannot be opened or locked.
-        InterruptedError: the wait was given up.
-    """
-    fd = os.open(
-        Path(dir_path) / RESTART_LOCK,
-        os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC,
-        0o600,
-    )
-    try:
-        while not _lock_now(fd):
-            if gives_up:
-                END_REQUEST.refuse()
-            time.sleep(LOCK_POLL_SECONDS)
-        yield
-    finally:
-        os.close(fd)
-
-
-def _mark_pending(pending: Path) -> None:
-    """Create the pending mark.
-
-    Args:
-        pending: the mark in the project dir.
-    """
-    try:
-        pending.touch()
-    except OSError as error:
-        print(
-            f"cannot mark the hard restart of {pending.parent} as pending: "
-            f"{error}. If it does not finish, the next backup may take the "
-            "project for torn down and leave it down.",
-            flush=True,
-        )
-
-
-def _clear_pending(pending: Path) -> None:
-    """Remove the pending mark.
-
-    Args:
-        pending: the mark in the project dir.
-    """
-    try:
-        pending.unlink(missing_ok=True)
-    except OSError as error:
-        print(f"cannot remove the pending mark {pending}: {error}", flush=True)
+    states = _down_states(parent_directory, names)
+    return [name for name, down in zip(names, states) if down is not False]
 
 
 def _starting(dir_path: str) -> list[str]:
@@ -346,11 +320,15 @@ def wait_for_startup(dir_path: str) -> None:
         time.sleep(STARTUP_POLL_SECONDS)
 
 
-def _wait_until_it_may_go_down(parent_directory: str, name: str) -> None:
+def _wait_until_it_may_go_down(parent_directory: str, name: str) -> bool:
     """
     Args:
         parent_directory: the directory holding one compose project dir per name.
         name: the project dir name.
+
+    Returns:
+        False when it may only be brought up, because nothing tells whether it
+        is down or still starting.
 
     Raises:
         BackupError: docker cannot tell whether the project is still starting,
@@ -361,13 +339,17 @@ def _wait_until_it_may_go_down(parent_directory: str, name: str) -> None:
         wait_for_startup(str(Path(parent_directory) / name))
         END_REQUEST.refuse()
     except (BackupError, OSError) as error:
-        if not projects_left_down(parent_directory, [name]):
+        (down,) = _down_states(parent_directory, [name])
+        if down is False:
             raise
-        print(
-            f"WARNING: {name} is brought back, because a container of it is down, "
-            f"although: {error}",
-            flush=True,
+        action = (
+            "is brought back, because a container of it is down"
+            if down
+            else "is only brought up, because nothing tells whether it is down"
         )
+        print(f"WARNING: {name} {action}, although: {error}", flush=True)
+        return down is True
+    return True
 
 
 def _change_project(command: list[str]) -> None:
@@ -383,12 +365,13 @@ def _change_project(command: list[str]) -> None:
     subprocess.run(command, check=True)
 
 
-def hard_restart_docker_services(dir_path: str) -> bool:
+def hard_restart_docker_services(dir_path: str, *, take_down: bool) -> bool:
     """Run `down` and `up -d` for a project under its lock and pending mark.
 
     Args:
         dir_path: the compose project directory. After a signal it is only
-            brought up.
+            brought up, and left alone when all its containers run.
+        take_down: False to only bring it up.
 
     Returns:
         False when the project cannot be locked; it is then neither torn down
@@ -396,16 +379,16 @@ def hard_restart_docker_services(dir_path: str) -> bool:
 
     Raises:
         CalledProcessError: `down` or `up` failed; `up` runs in both cases.
+        InterruptedError: a signal told the run to end and no container of the
+            project is down.
     """
     print(f"Hard restart compose services in: {dir_path}", flush=True)
 
     down_cmd = _build_compose_cmd(dir_path, ["down"])
     up_cmd = _build_compose_cmd(dir_path, ["up", "-d"])
-    pending = Path(dir_path) / RESTART_PENDING
-
     with ExitStack() as stack:
         try:
-            stack.enter_context(_project_lock(dir_path, gives_up=False))
+            stack.enter_context(project_lock(dir_path, gives_up=False))
         except OSError as error:
             print(
                 f"ERROR: cannot lock {dir_path}: {error}. Its hard restart is skipped.",
@@ -413,14 +396,17 @@ def hard_restart_docker_services(dir_path: str) -> bool:
                 flush=True,
             )
             return False
-        _mark_pending(pending)
+        ending = END_REQUEST.received
+        if ending and _is_down(*_locked_state(dir_path), _down_ids()) is False:
+            END_REQUEST.refuse()
+        mark_pending(own_mark(dir_path))
 
         try:
-            if not END_REQUEST.received:
+            if take_down and not ending:
                 outlast_signals(partial(_change_project, down_cmd), any_failure=False)
         finally:
             outlast_signals(partial(_change_project, up_cmd), any_failure=False)
-        _clear_pending(pending)
+        clear_marks(dir_path)
     return True
 
 
@@ -437,7 +423,8 @@ def handle_docker_compose_services(
     Returns:
         The names whose hard restart failed, or was skipped because they cannot
         be locked, or because a signal told the run to end and none of their
-        containers is down.
+        containers is down, and those only brought up because nothing tells
+        whether they are down.
     """
     skipped = []
     named = {str(Path(parent_directory) / name): name for name in hard_restart_required}
@@ -448,8 +435,11 @@ def handle_docker_compose_services(
                 print("No supported compose file found. Skipping.", flush=True)
                 continue
             print(f"{name}: hard restart required.", flush=True)
-            _wait_until_it_may_go_down(parent_directory, name)
-            done = hard_restart_docker_services(dir_path)
+            take_down = _wait_until_it_may_go_down(parent_directory, name)
+            done = (
+                hard_restart_docker_services(dir_path, take_down=take_down)
+                and take_down
+            )
         except (
             BackupError,
             OSError,
