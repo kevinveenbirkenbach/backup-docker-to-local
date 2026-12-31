@@ -153,12 +153,18 @@ baudolo \
 | `--backups-dir` | Backup root directory (required)            |
 | `--repo-name`   | Backup namespace under machine hash (required) |
 | `--databases-csv`| Path to `databases.csv` (required)         |
-| `--hard-restart-projects` | Folders below `--compose-dir` whose Compose project is taken down and brought up again after the backup. Default: none. |
+| `--hard-restart-projects` | Names of folders directly in `--compose-dir` whose Compose project is taken down and brought up again after the backup. A path or an empty name is refused. Default: none. |
 
 A hard restart uses the `compose` wrapper of Infinito.Nexus when it is on the
 `PATH`, and `docker compose` otherwise. Plain `docker compose` has to be version
 2.1.0 or newer: version 2.0 does not read the `.env` file of the project. It names
 a project after its folder below `--compose-dir`, also when that is a symlink.
+The mark of an unfinished hard restart then carries that name, as in
+`.baudolo-hard-restart-pending-<name>`, so two names of one folder do not share
+it. A mark without a name, which the wrapper and earlier versions write, counts for
+every name of the folder. An earlier version does not see a mark with a name. A
+project that another run is restarting at that moment is handled after the
+others.
 
 ### Volumes with a store of their own
 
@@ -183,6 +189,10 @@ error. The generation gets no stamp.
 - A hard restart that fails does not stop the others. The run ends with an error
   and names the projects. When `compose down` fails, `compose up` runs all the
   same.
+- A project is not taken down when docker cannot tell whether it is still starting
+  and none of its containers is known to be down. When docker or compose cannot
+  tell that either, the project is only brought up. The run ends with an error in
+  both cases.
 - An error that ends the run at once, such as a row of the `databases.csv` that
   is not valid, still brings back a project named with `--hard-restart-projects`
   that has a stopped container.
@@ -209,15 +219,22 @@ error. The generation gets no stamp.
   stopped for it start again, unless `--shutdown` is given.
 - The volumes that were not saved are named. When one is missing, the generation
   gets no stamp.
-- Of the projects named with `--hard-restart-projects`, only one with a stopped
-  container is brought up. The others are named and keep running.
+- Of the projects named with `--hard-restart-projects`, one is brought up when a
+  container of it is down, when an earlier hard restart of it did not finish, or
+  when docker or compose cannot tell. The others are named and keep running.
 - The exit code is 128 plus the number of the signal, 143 for `SIGTERM`.
+
+Output that cannot be written, for example to a log file on a full disk, is lost
+and does not change the exit code.
 
 A `docker stop` in work is waited for, because Docker goes on with it. Give the
 unit a `TimeoutStopSec` that is longer than the containers take to stop and to
 start: `SIGKILL`, which follows it, ends the run without any of this.
 
 ## ♻️ Restore Operations
+
+A restore refuses a source volume whose name starts with `.discarded-`: that
+folder holds the partial copy of a failed volume.
 
 ### Restore Volume Files
 

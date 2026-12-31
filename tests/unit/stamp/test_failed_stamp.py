@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from unittest import TestCase, main, mock
 
+from baudolo import restart_state
 from baudolo.backup import compose, docker
 from baudolo.backup.shell import BackupError
 from tests.unit.backup.compose_fixture import setup_compose_dir
@@ -148,7 +149,7 @@ class TestHardRestartAfterAFailedStamp(TestCase):
         self.assertEqual(restarted, [])
 
     def test_an_unfinished_hard_restart_is_finished(self) -> None:
-        (self.compose_dir / "stalwart" / compose.RESTART_PENDING).touch()
+        (self.compose_dir / "stalwart" / restart_state.RESTART_PENDING).touch()
         restarted, _ = self.run_without_stamp()
         self.assertEqual(restarted, ["stalwart"])
 
@@ -168,8 +169,8 @@ class TestHardRestartAfterAFailedStamp(TestCase):
         self.assertEqual(restarted, ["mailu", "stalwart"])
 
     def test_an_unfinished_hard_restart_without_a_lock_is_reported(self) -> None:
-        (self.compose_dir / "mailu" / compose.RESTART_PENDING).touch()
-        (self.compose_dir / "mailu" / compose.RESTART_LOCK).mkdir()
+        (self.compose_dir / "mailu" / restart_state.RESTART_PENDING).touch()
+        (self.compose_dir / "mailu" / restart_state.RESTART_LOCK).mkdir()
         restarted, err = self.run_without_stamp()
         self.assertEqual(restarted, [])
         self.assertRegex(err, r"hard restart of 1 project\(s\) failed: mailu")

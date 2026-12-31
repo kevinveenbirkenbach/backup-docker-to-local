@@ -3,9 +3,12 @@ from __future__ import annotations
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 from .compose_fixture import setup_compose_dir as _setup_compose_dir
+
+WRAPPER = "/usr/local/bin/compose"
+DOCKER = "/usr/bin/docker"
 
 
 class TestCompose(unittest.TestCase):
@@ -46,167 +49,81 @@ class TestCompose(unittest.TestCase):
             found = self.compose_mod._find_compose_file(str(d))
             self.assertIsNone(found)
 
-    def test_build_cmd_uses_wrapper_when_present(self) -> None:
+    def built_command(
+        self, tools: dict[str, str], passthrough: list[str]
+    ) -> tuple[str, list[str]]:
+        """
+        Args:
+            tools: the programs on the PATH.
+            passthrough: what compose is asked to do.
+
+        Returns:
+            The project directory and the command built for it.
+        """
         with tempfile.TemporaryDirectory() as td:
-            tmp_path = Path(td)
             d = _setup_compose_dir(
-                tmp_path,
-                with_override=True,
-                with_ca_override=True,
-                env_layout=".env",
+                Path(td), with_override=True, with_ca_override=True, env_layout=".env"
             )
+            with patch.object(self.compose_mod.shutil, "which", tools.get):
+                cmd = self.compose_mod._build_compose_cmd(str(d), passthrough)
+            return str(d.resolve()), cmd
 
-            def fake_which(name: str):
-                if name == "compose":
-                    return "/usr/local/bin/compose"
-                return None
-
-            with patch.object(self.compose_mod.shutil, "which", fake_which):
-                cmd = self.compose_mod._build_compose_cmd(str(d), ["up", "-d"])
-
-            self.assertEqual(
-                cmd,
-                [
-                    "/usr/local/bin/compose",
-                    "--chdir",
-                    str(d.resolve()),
-                    "--",
-                    "up",
-                    "-d",
-                ],
-            )
+    def test_build_cmd_uses_wrapper_when_present(self) -> None:
+        project, cmd = self.built_command({"compose": WRAPPER}, ["up", "-d"])
+        self.assertEqual(cmd, [WRAPPER, "--chdir", project, "--", "up", "-d"])
 
     def test_build_cmd_fallback_uses_plain_docker_compose(self) -> None:
+        passthrough = ["up", "-d", "--force-recreate"]
+        project, cmd = self.built_command({"docker": DOCKER}, passthrough)
+        self.assertEqual(
+            cmd, [DOCKER, "compose", "--project-directory", project, *passthrough]
+        )
+
+    def assert_hard_restart(
+        self,
+        tools: dict[str, str],
+        before: list[str],
+        after: list[str],
+        env_layout: str,
+    ) -> None:
+        """
+        Args:
+            tools: the programs on the PATH.
+            before: the compose call up to the project directory.
+            after: the arguments between the project directory and the action.
+            env_layout: see ``setup_compose_dir``.
+        """
         with tempfile.TemporaryDirectory() as td:
-            tmp_path = Path(td)
             d = _setup_compose_dir(
-                tmp_path,
+                Path(td),
                 with_override=True,
                 with_ca_override=True,
-                env_layout=".env",
+                env_layout=env_layout,
             )
+            with (
+                patch.object(self.compose_mod.shutil, "which", tools.get),
+                patch.object(self.compose_mod.subprocess, "run") as run,
+            ):
+                self.compose_mod.hard_restart_docker_services(str(d), take_down=True)
+            command = [*before, str(d.resolve()), *after]
 
-            def fake_which(name: str):
-                if name == "compose":
-                    return None
-                if name == "docker":
-                    return "/usr/bin/docker"
-                return None
-
-            with patch.object(self.compose_mod.shutil, "which", fake_which):
-                cmd = self.compose_mod._build_compose_cmd(
-                    str(d), ["up", "-d", "--force-recreate"]
-                )
-
-            expected: list[str] = [
-                "/usr/bin/docker",
-                "compose",
-                "--project-directory",
-                str(d.resolve()),
-                "up",
-                "-d",
-                "--force-recreate",
-            ]
-            self.assertEqual(cmd, expected)
+        self.assertEqual(
+            run.call_args_list,
+            [
+                call([*command, "down"], check=True),
+                call([*command, "up", "-d"], check=True),
+            ],
+        )
 
     def test_hard_restart_calls_run_twice_with_correct_cmds_wrapper(self) -> None:
-        with tempfile.TemporaryDirectory() as td:
-            tmp_path = Path(td)
-            d = _setup_compose_dir(tmp_path, name="mailu", env_layout=".env")
-
-            def fake_which(name: str):
-                if name == "compose":
-                    return "/usr/local/bin/compose"
-                return None
-
-            with patch.object(self.compose_mod.shutil, "which", fake_which):
-                calls = []
-
-                def fake_run(cmd, check: bool):
-                    calls.append((cmd, check))
-                    return 0
-
-                with patch.object(self.compose_mod.subprocess, "run", fake_run):
-                    self.compose_mod.hard_restart_docker_services(str(d))
-
-            self.assertEqual(
-                calls,
-                [
-                    (
-                        [
-                            "/usr/local/bin/compose",
-                            "--chdir",
-                            str(d.resolve()),
-                            "--",
-                            "down",
-                        ],
-                        True,
-                    ),
-                    (
-                        [
-                            "/usr/local/bin/compose",
-                            "--chdir",
-                            str(d.resolve()),
-                            "--",
-                            "up",
-                            "-d",
-                        ],
-                        True,
-                    ),
-                ],
-            )
+        self.assert_hard_restart(
+            {"compose": WRAPPER}, [WRAPPER, "--chdir"], ["--"], ".env"
+        )
 
     def test_hard_restart_calls_run_twice_with_correct_cmds_fallback(self) -> None:
-        with tempfile.TemporaryDirectory() as td:
-            tmp_path = Path(td)
-            d = _setup_compose_dir(
-                tmp_path,
-                name="mailu",
-                with_override=True,
-                with_ca_override=True,
-                env_layout=".env/env",
-            )
-
-            def fake_which(name: str):
-                if name == "compose":
-                    return None
-                if name == "docker":
-                    return "/usr/bin/docker"
-                return None
-
-            with patch.object(self.compose_mod.shutil, "which", fake_which):
-                calls = []
-
-                def fake_run(cmd, check: bool):
-                    calls.append((cmd, check))
-                    return 0
-
-                with patch.object(self.compose_mod.subprocess, "run", fake_run):
-                    self.compose_mod.hard_restart_docker_services(str(d))
-
-            self.assertEqual(
-                calls,
-                [
-                    (
-                        [
-                            "/usr/bin/docker",
-                            "compose",
-                            "--project-directory",
-                            str(d.resolve()),
-                            "down",
-                        ],
-                        True,
-                    ),
-                    (
-                        [
-                            "/usr/bin/docker",
-                            "compose",
-                            "--project-directory",
-                            str(d.resolve()),
-                            "up",
-                            "-d",
-                        ],
-                        True,
-                    ),
-                ],
-            )
+        self.assert_hard_restart(
+            {"docker": DOCKER},
+            [DOCKER, "compose", "--project-directory"],
+            [],
+            ".env/env",
+        )

@@ -3,7 +3,13 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-from baudolo.generation import CLUSTER_SUFFIX, DUMP_SUFFIX, FILES_DIR, SQL_DIR
+from baudolo.generation import (
+    CLUSTER_SUFFIX,
+    DISCARDED_PREFIX,
+    DUMP_SUFFIX,
+    FILES_DIR,
+    SQL_DIR,
+)
 
 
 @dataclass(frozen=True)
@@ -13,6 +19,14 @@ class BackupPaths:
     version: str
     repo_name: str
     backups_dir: str = "/Backups"
+
+    def __post_init__(self) -> None:
+        parts = Path(self.volume_name).parts
+        if any(part.startswith(DISCARDED_PREFIX) for part in parts):
+            raise ValueError(
+                f"'{self.volume_name}' names the folder of a failed volume, which "
+                "holds a partial copy. Restore from another generation."
+            )
 
     def root(self) -> str:
         # Always build an absolute path under backups_dir

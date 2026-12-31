@@ -56,11 +56,25 @@ class LastingStream:
             drop_unread_output()
 
 
+def _flush_or_discard(stream: TextIO) -> None:
+    """
+    Args:
+        stream: flushed now. When that fails, its file descriptor gets the null
+            device, so that the interpreter does not exit with 120.
+    """
+    try:
+        stream.flush()
+    except OSError:
+        with suppress(OSError), Path(os.devnull).open("wb") as null:
+            os.dup2(null.fileno(), stream.fileno())
+
+
 @contextmanager
 def lasting_output() -> Iterator[None]:
     """
     Yields:
-        While the block runs, a print that fails ends nothing.
+        While the block runs, a print that fails ends nothing, and what cannot
+        be written at its end does not change the exit code.
     """
     with ExitStack() as stack:
         for redirect, stream in (
@@ -68,5 +82,6 @@ def lasting_output() -> Iterator[None]:
             (redirect_stderr, sys.stderr),
         ):
             if stream is not None:
+                stack.callback(_flush_or_discard, stream)
                 stack.enter_context(redirect(LastingStream(stream)))
         yield

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import contextlib
+import io
 import unittest
 from unittest.mock import patch
 
@@ -39,6 +41,19 @@ class HardRestartArgTests(unittest.TestCase):
     def test_explicit_names_preserved(self) -> None:
         args = self._parse(["--hard-restart-projects", "mailu", "foo"])
         self.assertEqual(args.hard_restart_projects, ["mailu", "foo"])
+
+    def test_only_a_folder_directly_in_the_compose_dir_is_accepted(self) -> None:
+        for name in ("mailu/web", "../mailu", "mailu/..", "..", ".", "/srv/mailu", ""):
+            with (
+                self.subTest(name),
+                contextlib.redirect_stderr(io.StringIO()),
+                self.assertRaises(SystemExit),
+            ):
+                self._parse(["--hard-restart-projects", "wiki", name])
+
+    def test_a_trailing_slash_names_the_folder(self) -> None:
+        args = self._parse(["--hard-restart-projects", "mailu/"])
+        self.assertEqual(args.hard_restart_projects, ["mailu/"])
 
 
 if __name__ == "__main__":
