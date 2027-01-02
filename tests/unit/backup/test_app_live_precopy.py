@@ -43,6 +43,11 @@ def drive(
         if fail_stopped if authoritative else fail_live:
             raise BackupError("rsync exit code 23")
 
+    def record_changes(versions_dir, volume_name, volume_dir, *, source, copied_since):
+        events.append("changed")
+        if fail_stopped:
+            raise BackupError("rsync exit code 23")
+
     def change(containers, status):
         events.append(status)
         if status == fail_status:
@@ -74,6 +79,7 @@ def drive(
         mock.patch.object(app, "stamp_directory"),
         mock.patch.object(app, "handle_docker_compose_services", return_value=[]),
         mock.patch.object(app, "backup_volume", side_effect=record),
+        mock.patch.object(app, "backup_changes", side_effect=record_changes),
     ):
         return app.main(), events
 
@@ -85,16 +91,23 @@ class TestLivePreCopy(unittest.TestCase):
             (0, ["live", "stop", "authoritative", "start"]),
         )
 
+    def test_a_clock_that_was_set_back_compares_every_file(self) -> None:
+        with mock.patch.object(app, "clock_set_back", return_value=True):
+            self.assertEqual(
+                drive(stop=True, fail_live=False),
+                (0, ["live", "stop", "authoritative", "start"]),
+            )
+
     def test_a_failed_stopped_copy_starts_the_containers_again(self) -> None:
         self.assertEqual(
             drive(stop=True, fail_live=False, fail_stopped=True),
-            (1, ["live", "stop", "authoritative", "start", "discard"]),
+            (1, ["live", "stop", "changed", "start", "discard"]),
         )
 
     def test_a_container_that_does_not_start_again_keeps_the_copy(self) -> None:
         self.assertEqual(
             drive(stop=True, fail_live=False, fail_status="start"),
-            (1, ["live", "stop", "authoritative", "start"]),
+            (1, ["live", "stop", "changed", "start"]),
         )
 
     def test_a_failed_stop_starts_the_containers_again(self) -> None:
@@ -127,6 +140,13 @@ class TestOwnStore(unittest.TestCase):
         self.assertEqual(
             drive(stop=True, fail_live=True, backing=self.backing),
             (1, ["live", "stop", "start", "discard"]),
+        )
+
+    def test_a_store_with_a_clock_of_its_own_is_compared_in_full(self) -> None:
+        backing = Backing(self.backing.mountpoint, driver="rexray")
+        self.assertEqual(
+            drive(stop=True, fail_live=False, backing=backing),
+            (0, ["live", "stop", "authoritative", "start"]),
         )
 
 

@@ -76,7 +76,7 @@ def drive(
             raise dump_error
         return VolumeOutcome(database=False, dumped=False)
 
-    def copy(versions_dir, volume_name, volume_dir, *, authoritative, source):
+    def copy(_versions_dir, volume_name, _volume_dir, **_given):
         if volume_name == UNCOPIED:
             raise BackupError("rsync exit code 23")
         copied.append(volume_name)
@@ -95,6 +95,7 @@ def drive(
         mock.patch.object(app, "backup_dumps_for_volume", side_effect=dumps),
         mock.patch.object(app, "inspect_backing", side_effect=inspect),
         mock.patch.object(app, "backup_volume", side_effect=copy),
+        mock.patch.object(app, "backup_changes", side_effect=copy),
         mock.patch.object(
             app,
             "stamp_directory",

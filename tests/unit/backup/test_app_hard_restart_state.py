@@ -442,6 +442,7 @@ def drive(
         "load_databases_df",
         "backup_dumps_for_volume",
         "backup_volume",
+        "backup_changes",
         "write_manifest",
         "stamp_directory",
     )

@@ -179,6 +179,31 @@ only while a container uses the volume.
 - Such a volume fails when the backup stopped its containers for another volume
   and they do not run again, as with `--shutdown`.
 
+### How long the containers stop
+
+A volume is copied twice: first while its containers run, then again after they
+stopped. The second copy compares size and time of every file, and reads only the
+files that changed since the hour before the first copy began. Their change time
+(*ctime*) decides, which no program can set back.
+
+- The first copy reads the files that changed since the previous backup. It reads
+  all of them when that backup was not compared to its end, came from an older
+  version or lies in the future. The first backup after an update takes longer
+  for that, while the containers run.
+- The containers stay down for about as long as it takes to list the files of the
+  volume, to read those that changed since that hour on both sides, and to copy
+  what differs.
+- The second copy reads all files on both sides when the first one failed, when
+  the clock was set back by more than an hour meanwhile, and for a volume with a
+  driver or options of its own, whose disk can follow another clock.
+- `--snapshot` stops no container. It does not hold a volume with a driver or
+  options of its own: that one is copied once while its containers run, so files
+  written meanwhile may not fit together.
+- A folder that is moved keeps the *ctime* of its files. When it replaces another
+  one, the old content of a file stays in the backup if the new file has the same
+  name, size and second of its last modification (*mtime*), and a *ctime* too old
+  to be read.
+
 ### When a volume fails
 
 The backup leaves the volume out, goes on with the others and ends with an

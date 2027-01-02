@@ -17,6 +17,7 @@ hosts that do not have this package installed.
 from __future__ import annotations
 
 FILES_DIR = "files"
+COMPARED_FILE = "compared"
 SQL_DIR = "sql"
 LEGACY_DUMP_SUFFIX = ".backup.sql"
 LEGACY_CLUSTER_SUFFIX = ".cluster.backup.sql"
