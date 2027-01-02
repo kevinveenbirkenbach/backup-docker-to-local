@@ -4,15 +4,20 @@ import json
 import os
 import pathlib
 import stat
+import time
 from dataclasses import dataclass, field
 
-from baudolo.generation import FILES_DIR
+from baudolo.generation import COMPARED_FILE, FILES_DIR
 from baudolo.signals import END_REQUEST
+from baudolo.stale import drop_stale
 
 from .shell import BackupError, execute_shell_command
 
+RSYNC = ["rsync", "-aHAX", "-P", "--no-D", "--delete", "--delete-excluded"]
 RSYNC_VANISHED = 24
 UNCHECKED_DIR = "draft"
+CTIME_MARGIN_SECONDS = 3600
+BASE_MARGIN_SECONDS = 86400
 
 
 @dataclass(frozen=True)
@@ -37,13 +42,17 @@ class Backing:
         return f"{self.mountpoint}/"
 
     @property
+    def on_this_host(self) -> bool:
+        return self.driver == "local" and not self.options
+
+    @property
     def detached(self) -> bool:
         """Whether the volume has a store of its own and shows no file of it.
 
         Raises:
             BackupError: the store is mounted and cannot be read.
         """
-        if self.driver == "local" and not self.options and self.mountpoint:
+        if self.on_this_host and self.mountpoint:
             return False
         try:
             with os.scandir(self.mountpoint) as entries:
@@ -76,6 +85,23 @@ def get_last_backup_dir(
         if candidate != current_backup_dir and pathlib.Path(candidate).is_dir():
             return candidate
     return None
+
+
+def compared_since(last: str) -> float:
+    """
+    Args:
+        last: the files of a volume in a generation, as get_last_backup_dir
+            gives them.
+
+    Returns:
+        The first ctime, in seconds since the epoch, that a file changed after
+        that copy can have; 0 when nothing says that the copy was compared.
+    """
+    try:
+        began = float((pathlib.Path(last).parent / COMPARED_FILE).read_text())
+    except (OSError, ValueError):
+        return 0
+    return began - BASE_MARGIN_SECONDS if began <= time.time() else 0
 
 
 def symlinks(tree: str) -> list[str]:
@@ -169,6 +195,48 @@ def _rsync_linked(command: list[str], last: str, source: str, dest: str) -> bool
     return not led_outside
 
 
+def _replace_stale(command: list[str], source: str, dest: str, since: float) -> None:
+    """
+    Args:
+        command: the rsync call without its two paths.
+        since: see ``drop_stale``.
+
+    Raises:
+        BackupError: a file could not be compared or copied.
+    """
+    try:
+        dropped = drop_stale(source, dest, since)
+    except InterruptedError:
+        raise
+    except OSError as error:
+        raise BackupError(f"cannot compare {dest} with {source}: {error}") from error
+    if dropped:
+        _rsync([*command, source, dest])
+
+
+def _places(
+    versions_dir: str, volume_name: str, volume_dir: str
+) -> tuple[str | None, str]:
+    """
+    Returns:
+        The files of the volume in the previous generation, None without one,
+        and the folder for them in this generation, which exists then.
+    """
+    dest = f"{pathlib.Path(volume_dir) / FILES_DIR}/"
+    pathlib.Path(dest).mkdir(parents=True, exist_ok=True)
+    return get_last_backup_dir(versions_dir, volume_name, dest), dest
+
+
+def _copy(command: list[str], last: str | None, source: str, dest: str) -> None:
+    """
+    Args:
+        command: the rsync call without its two paths.
+        last: the previous generation, None without one.
+    """
+    if last is None or not _rsync_linked(command, last, source, dest):
+        _rsync([*command, source, dest])
+
+
 def backup_volume(
     versions_dir: str,
     volume_name: str,
@@ -180,19 +248,36 @@ def backup_volume(
     """Perform incremental file backup of a Docker volume.
 
     Args:
-        authoritative: compare source and destination by content instead of by
-            size and whole-second mtime. Required on a pass whose destination was
-            already written from a live source, where a file can differ while
-            both attributes still agree.
+        authoritative: nothing writes to the source any more, so every file has
+            to be right after this pass. It reads all files on both sides.
         source: directory to read from - the volume's mountpoint, or its path
             inside a snapshot.
     """
-    dest = f"{pathlib.Path(volume_dir) / FILES_DIR}/"
-    pathlib.Path(dest).mkdir(parents=True, exist_ok=True)
+    began = time.time()
+    last, dest = _places(versions_dir, volume_name, volume_dir)
+    command = [*RSYNC, "--checksum"] if authoritative else RSYNC
+    _copy(command, last, source, dest)
+    if last is not None and not authoritative:
+        _replace_stale(RSYNC, source, dest, compared_since(last))
+    (pathlib.Path(volume_dir) / COMPARED_FILE).write_text(f"{began}\n")
 
-    last = get_last_backup_dir(versions_dir, volume_name, dest)
-    cmd = ["rsync", "-aHAX", "-P", "--no-D", "--delete", "--delete-excluded"]
-    if authoritative:
-        cmd.append("--checksum")
-    if last is None or not _rsync_linked(cmd, last, source, dest):
-        _rsync([*cmd, source, dest])
+
+def backup_changes(
+    versions_dir: str,
+    volume_name: str,
+    volume_dir: str,
+    *,
+    source: str,
+    copied_since: float,
+) -> None:
+    """Bring a copy up to date once nothing writes to the volume any more.
+
+    Args:
+        source: the volume's mountpoint.
+        copied_since: when the ``backup_volume`` began that wrote the copy in
+            full, in seconds since the epoch. Only files changed since then are
+            compared by content.
+    """
+    last, dest = _places(versions_dir, volume_name, volume_dir)
+    _copy(RSYNC, last, source, dest)
+    _replace_stale(RSYNC, source, dest, copied_since - CTIME_MARGIN_SECONDS)

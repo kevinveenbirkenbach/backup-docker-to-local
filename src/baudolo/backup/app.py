@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+import time
 from contextlib import ExitStack
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -38,7 +39,7 @@ from .layout import (
 from .policy import requires_stop, volume_is_fully_ignored
 from .shell import BackupError
 from .snapshot import snapshot_source, volume_snapshot
-from .volume import backup_volume, inspect_backing
+from .volume import backup_changes, backup_volume, inspect_backing
 
 if TYPE_CHECKING:
     from argparse import Namespace
@@ -124,6 +125,7 @@ def copy_stopped(
         InterruptedError: a signal told the run to end. The containers run.
     """
     failure = None
+    began = time.time()
     try:
         live(authoritative=False)
     except BackupError as error:
@@ -140,7 +142,8 @@ def copy_stopped(
     try:
         change_containers_status(stoppable, "stop")
         if not backing.detached:
-            live(authoritative=True)
+            trusted = failure is None and backing.on_this_host
+            live(**{"copied_since": began} if trusted else {"authoritative": True})
         elif failure is None:
             print(
                 f"WARNING: volume '{backing.name}' has a store of its own, which "
@@ -208,25 +211,17 @@ def copy_files(
     live(authoritative=False)
 
 
-def copy_volume(
-    run: Run, volume_name: str, vol_dir: str, *, authoritative: bool, source: str
-) -> None:
+def copy_volume(run: Run, volume_name: str, vol_dir: str, **how: object) -> None:
     """
     Args:
         run: the backup run.
         volume_name: the volume.
         vol_dir: its folder in the generation.
-        authoritative: see ``backup_volume``.
-        source: the folder to read from.
+        how: see ``backup_volume``, with ``copied_since`` see ``backup_changes``.
     """
     with END_REQUEST.ending_children():
-        backup_volume(
-            run.versions_dir,
-            volume_name,
-            vol_dir,
-            authoritative=authoritative,
-            source=source,
-        )
+        copy = backup_changes if "copied_since" in how else backup_volume
+        copy(run.versions_dir, volume_name, vol_dir, **how)
 
 
 def back_up_volume(
