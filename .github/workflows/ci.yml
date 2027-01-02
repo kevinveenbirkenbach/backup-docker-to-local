@@ -78,7 +78,7 @@ jobs:
       actions: read
       contents: read
       security-events: write
-    uses: infinito-nexus/quality/.github/workflows/quality.yml@89811de3381392567f27a23608263db14bf11558 # v1.7.0
+    uses: infinito-nexus/quality/.github/workflows/quality.yml@000734a8194beab93ee77a3aa4cf23eda932f67a # v1.10.3
     with:
       base-ref: ${{ needs.release_base.outputs.base }}
 
