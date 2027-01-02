@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import signal
+import subprocess
 import tempfile
 import time
 from datetime import datetime, timedelta, timezone
@@ -17,6 +18,7 @@ from baudolo.signals import END_REQUEST
 NOW = datetime.now(timezone.utc).astimezone()
 WHEN = 1_700_000_000
 LATER_THAN_EVERY_FILE = 2 * volume.CTIME_MARGIN_SECONDS
+DEEPER_THAN_PYTHON_RECURSES = 1100
 
 
 class StaleTest(TestCase):
@@ -31,9 +33,9 @@ class StaleTest(TestCase):
         self.read: list[str] = []
         same_content = stale._same_content
 
-        def reading(original: Path, name: str, folder: int) -> bool:
+        def reading(original: Path, copied: str) -> bool:
             self.read.append(os.path.relpath(original, self.volume))
-            return same_content(original, name, folder)
+            return same_content(original, copied)
 
         patched = mock.patch.object(stale, "_same_content", side_effect=reading)
         patched.start()
@@ -78,7 +80,7 @@ class TestStoppedCopy(StaleTest):
         self.assertEqual((self.files / "folder/log").read_bytes(), b"other")
 
     def test_all_names_of_one_file_are_copied_again(self) -> None:
-        (self.volume / "twin").hardlink_to(self.volume / "kept")
+        os.link(self.volume / "kept", self.volume / "twin")
         began = time.time()
         self.copy()
         self.write("kept", b"KEPT")
@@ -137,6 +139,20 @@ class TestStoppedCopy(StaleTest):
             self.copy_stopped(began)
 
 
+class TestClockSetBack(TestCase):
+    def set_back_by(self, seconds: float) -> bool:
+        return volume.clock_set_back(time.time() + seconds, time.monotonic())
+
+    def test_a_step_beyond_the_margin_is_noticed(self) -> None:
+        self.assertTrue(self.set_back_by(LATER_THAN_EVERY_FILE))
+
+    def test_a_step_within_the_margin_is_covered_by_it(self) -> None:
+        self.assertFalse(self.set_back_by(volume.CTIME_MARGIN_SECONDS / 2))
+
+    def test_a_step_forward_hides_no_change(self) -> None:
+        self.assertFalse(self.set_back_by(-LATER_THAN_EVERY_FILE))
+
+
 class TestPreviousGeneration(StaleTest):
     def setUp(self) -> None:
         super().setUp()
@@ -192,6 +208,19 @@ class TestDropStale(StaleTest):
         dropped = stale.drop_stale(str(self.volume), str(self.files), 0)
         self.assertEqual(dropped, 0)
         self.assertEqual(outside.read_bytes(), b"OUTSIDE!")
+
+    def test_a_very_deep_folder_is_compared_to_its_end(self) -> None:
+        trees = self.volume.parent / "deep"
+        self.addCleanup(subprocess.run, ["rm", "-rf", "--", str(trees)], check=True)
+        for name, content in (("source", b"other"), ("copy", b"first")):
+            folder = trees / name
+            folder.mkdir(parents=True)
+            for _ in range(DEEPER_THAN_PYTHON_RECURSES):
+                folder /= "d"
+                folder.mkdir()
+            (folder / "file").write_bytes(content)
+        dropped = stale.drop_stale(str(trees / "source"), str(trees / "copy"), 0)
+        self.assertEqual(dropped, 1)
 
     def test_a_pipe_in_the_place_of_a_file_does_not_hold_the_run(self) -> None:
         self.copy()

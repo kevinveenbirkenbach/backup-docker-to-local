@@ -8,8 +8,7 @@ import time
 from dataclasses import dataclass, field
 
 from baudolo.generation import COMPARED_FILE, FILES_DIR
-from baudolo.signals import END_REQUEST
-from baudolo.stale import drop_stale
+from baudolo.stale import drop_stale, entries_below
 
 from .shell import BackupError, execute_shell_command
 
@@ -104,6 +103,20 @@ def compared_since(last: str) -> float:
     return began - BASE_MARGIN_SECONDS if began <= time.time() else 0
 
 
+def clock_set_back(began: float, started: float) -> bool:
+    """
+    Args:
+        began: ``time.time()`` at the start of a copy.
+        started: ``time.monotonic()`` at the same moment.
+
+    Returns:
+        Whether a file changed since then can have a ctime older than the
+        margin of ``backup_changes``.
+    """
+    passed = time.monotonic() - started
+    return time.time() - began < passed - CTIME_MARGIN_SECONDS
+
+
 def symlinks(tree: str) -> list[str]:
     """
     Args:
@@ -115,17 +128,11 @@ def symlinks(tree: str) -> list[str]:
     Raises:
         InterruptedError: a signal told the run to end.
     """
-    found: list[str] = []
-    pending = [tree]
-    while pending:
-        END_REQUEST.refuse()
-        with os.scandir(pending.pop()) as entries:
-            for entry in entries:
-                if entry.is_symlink():
-                    found.append(os.path.relpath(entry.path, tree))
-                elif entry.is_dir(follow_symlinks=False):
-                    pending.append(entry.path)
-    return found
+    return [
+        os.path.relpath(entry.path, tree)
+        for entry in entries_below(tree)
+        if entry.is_symlink()
+    ]
 
 
 def _is_folder(path: pathlib.Path) -> bool:

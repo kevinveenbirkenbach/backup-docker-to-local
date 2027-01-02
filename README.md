@@ -191,13 +191,18 @@ files that changed since the hour before the first copy began. Their change time
   version or lies in the future. The first backup after an update takes longer
   for that, while the containers run.
 - The containers stay down for about as long as it takes to list the files of the
-  volume and to copy what changed meanwhile.
-- All files are read on both sides when the first copy failed, and for a volume
-  with a driver or options of its own, whose disk can follow another clock. Use
-  `--snapshot` when that takes too long.
-- A folder that is moved keeps the change time of its files. When it replaces
-  another one and a file in both has the same name, size and second of its last
-  change, the old content stays in the backup.
+  volume, to read those that changed since that hour on both sides, and to copy
+  what differs.
+- The second copy reads all files on both sides when the first one failed, when
+  the clock was set back by more than an hour meanwhile, and for a volume with a
+  driver or options of its own, whose disk can follow another clock.
+- `--snapshot` stops no container. It does not hold a volume with a driver or
+  options of its own: that one is copied once while its containers run, so files
+  written meanwhile may not fit together.
+- A folder that is moved keeps the *ctime* of its files. When it replaces another
+  one, the old content of a file stays in the backup if the new file has the same
+  name, size and second of its last modification (*mtime*), and a *ctime* too old
+  to be read.
 
 ### When a volume fails
 

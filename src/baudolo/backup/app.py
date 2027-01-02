@@ -39,7 +39,7 @@ from .layout import (
 from .policy import requires_stop, volume_is_fully_ignored
 from .shell import BackupError
 from .snapshot import snapshot_source, volume_snapshot
-from .volume import backup_changes, backup_volume, inspect_backing
+from .volume import backup_changes, backup_volume, clock_set_back, inspect_backing
 
 if TYPE_CHECKING:
     from argparse import Namespace
@@ -125,7 +125,7 @@ def copy_stopped(
         InterruptedError: a signal told the run to end. The containers run.
     """
     failure = None
-    began = time.time()
+    began, started = time.time(), time.monotonic()
     try:
         live(authoritative=False)
     except BackupError as error:
@@ -142,7 +142,11 @@ def copy_stopped(
     try:
         change_containers_status(stoppable, "stop")
         if not backing.detached:
-            trusted = failure is None and backing.on_this_host
+            trusted = (
+                failure is None
+                and backing.on_this_host
+                and not clock_set_back(began, started)
+            )
             live(**{"copied_since": began} if trusted else {"authoritative": True})
         elif failure is None:
             print(

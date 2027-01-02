@@ -91,6 +91,13 @@ class TestLivePreCopy(unittest.TestCase):
             (0, ["live", "stop", "authoritative", "start"]),
         )
 
+    def test_a_clock_that_was_set_back_compares_every_file(self) -> None:
+        with mock.patch.object(app, "clock_set_back", return_value=True):
+            self.assertEqual(
+                drive(stop=True, fail_live=False),
+                (0, ["live", "stop", "authoritative", "start"]),
+            )
+
     def test_a_failed_stopped_copy_starts_the_containers_again(self) -> None:
         self.assertEqual(
             drive(stop=True, fail_live=False, fail_stopped=True),
